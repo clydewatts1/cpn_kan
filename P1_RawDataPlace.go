@@ -2,11 +2,11 @@ package main
 
 import "fmt"
 
-// S1_RawDataPlace is the active Actor managing our raw, unstamped data.
+// P1_RawDataPlace is the active Actor managing our raw, unstamped data.
 // It listens to:
 // 1. ingress: Where T1 (CSV Loader) blindly pushes new raw tokens.
 // 2. requests: Where downstream transitions ask for the next available token.
-func S1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
+func P1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
 	
 	// Internal Memory: A private slice acting as a First-In-First-Out (FIFO) queue.
 	// Only this Goroutine can touch this slice.
