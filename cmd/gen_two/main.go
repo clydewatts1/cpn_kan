@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	twoSamples   = 500
-	twoNoiseStd  = 0.02
-	twoSeed      = 42
-	twoOutputCSV = "data_two.csv"
+	twoSamples  = 500
+	twoNoiseStd = 0.02
+	twoSeed     = 42
+	twoTrainCSV = "data_two_train.csv"
+	twoTestCSV  = "data_two_test.csv"
 )
 
 // gaussianBoxMuller returns one normally distributed random value with mean 0
@@ -74,46 +75,50 @@ func main() {
 		}
 	}
 
-	// --- PASS 2: normalise y to [0, 1] and write CSV ---
+	// --- PASS 2: normalise y to [0, 1] and write split CSVs ---
 	// y_norm = (y - minY) / (maxY - minY)
 	// x1 and x2 are already in [0, 1] from rng.Float64(), no normalisation needed.
 	yRange := maxY - minY
+	for i := range samples {
+		samples[i].y = (samples[i].y - minY) / yRange
+	}
 
-	file, err := os.Create(twoOutputCSV)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create %s: %v\n", twoOutputCSV, err)
+	if err := writeSampleRange(twoTrainCSV, samples[:400]); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to write %s: %v\n", twoTrainCSV, err)
 		os.Exit(1)
 	}
-	defer file.Close()
-
-	writer := csv.NewWriter(file)
-
-	for i, s := range samples {
-		yNorm := (s.y - minY) / yRange
-
-		row := []string{
-			strconv.FormatFloat(s.x1, 'f', 6, 64),
-			strconv.FormatFloat(s.x2, 'f', 6, 64),
-			strconv.FormatFloat(yNorm, 'f', 6, 64),
-		}
-
-		if err := writer.Write(row); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to write CSV row %d: %v\n", i, err)
-			os.Exit(1)
-		}
-	}
-
-	writer.Flush()
-	if err := writer.Error(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to finalise %s: %v\n", twoOutputCSV, err)
+	if err := writeSampleRange(twoTestCSV, samples[400:]); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to write %s: %v\n", twoTestCSV, err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("Generated %s\n", twoOutputCSV)
-	fmt.Printf("rows:     %d\n", twoSamples)
+	fmt.Printf("Generated %s (%d rows)\n", twoTrainCSV, 400)
+	fmt.Printf("Generated %s  (%d rows)\n", twoTestCSV, 100)
 	fmt.Printf("x1 range: [%.6f, %.6f]\n", minX1, maxX1)
 	fmt.Printf("x2 range: [%.6f, %.6f]\n", minX2, maxX2)
 	fmt.Printf("y raw:    [%.6f, %.6f]  (before normalisation)\n", minY, maxY)
 	fmt.Printf("y norm:   [0.000000, 1.000000]\n")
-	fmt.Printf("y scale:  %.6f  offset: %.6f\n", yRange, minY)
+}
+
+func writeSampleRange(filename string, samples []sample) error {
+	file, err := os.Create(filename)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	for i, s := range samples {
+		row := []string{
+			strconv.FormatFloat(s.x1, 'f', 6, 64),
+			strconv.FormatFloat(s.x2, 'f', 6, 64),
+			strconv.FormatFloat(s.y, 'f', 6, 64),
+		}
+		if err := writer.Write(row); err != nil {
+			return fmt.Errorf("failed to write CSV row %d: %w", i, err)
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
 }

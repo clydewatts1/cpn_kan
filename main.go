@@ -24,6 +24,7 @@ func main() {
 	// ─── DATASET SELECTION ────────────────────────────────────────────────
 	dateFlag := flag.String("date", "data.csv", "dataset CSV filename")
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
+	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
 	flag.Parse()
 
 	dataFilename := *dateFlag
@@ -43,6 +44,25 @@ func main() {
 
 	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
+	var testRows []csvRow
+	if *testFlag != "" {
+		testTotalRows, err := countCSVRows(*testFlag)
+		if err != nil {
+			fmt.Printf("Engine Failed: %v\n", err)
+			return
+		}
+		if testTotalRows == 0 {
+			fmt.Printf("Engine Failed: dataset %s contains no rows\n", *testFlag)
+			return
+		}
+
+		testRows, err = loadCSVRows(*testFlag)
+		if err != nil {
+			fmt.Printf("Engine Failed: %v\n", err)
+			return
+		}
+	}
+
 	// ─── LOAD CSV FOR VERIFICATION ACROSS ALL CYCLES ──────────────────────
 	rows, err := loadCSVRows(dataFilename)
 	if err != nil {
@@ -53,11 +73,20 @@ func main() {
 	// ─── SAVE INITIAL WEIGHTS AND COMPUTE MSE AT CYCLE 0 ───────────────────
 	initialW0 := NewSplineWeights(5, 3)
 	initialW1 := NewSplineWeights(5, 3)
-	mseHistory := make([]float64, maxCycles+1)
-	mseHistory[0] = computeMSE(rows, &initialW0, &initialW1)
+	trainMSEHistory := make([]float64, maxCycles+1)
+	trainMSEHistory[0] = computeMSE(rows, &initialW0, &initialW1)
+	var testMSEHistory []float64
+	if testRows != nil {
+		testMSEHistory = make([]float64, maxCycles+1)
+		testMSEHistory[0] = computeMSE(testRows, &initialW0, &initialW1)
+	}
 
 	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
-	fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", mseHistory[0])
+	if testRows != nil {
+		fmt.Printf("[Cycle 0] Train MSE: %.6f  Test MSE: %.6f (baseline)\n", trainMSEHistory[0], testMSEHistory[0])
+	} else {
+		fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", trainMSEHistory[0])
+	}
 
 	// ─── CREATE P_W ONCE — PERSISTS ACROSS ALL CYCLES ──────────────────────
 	pw0Reads := make(chan WeightReadRequest, 10)
@@ -89,30 +118,40 @@ func main() {
 		cycleW1 := <-pwInbox
 
 		// Compute MSE with current weights on full dataset.
-		mseCycle := computeMSE(rows, cycleW0, cycleW1)
-		mseHistory[cycle] = mseCycle
+		trainMSE := computeMSE(rows, cycleW0, cycleW1)
+		trainMSEHistory[cycle] = trainMSE
+		var testMSE float64
+		if testRows != nil {
+			testMSE = computeMSE(testRows, cycleW0, cycleW1)
+			testMSEHistory[cycle] = testMSE
+		}
 		actualCycles = cycle
 
 		// Compute reduction percentage vs previous cycle.
-		prevMSE := mseHistory[cycle-1]
+		prevMSE := trainMSEHistory[cycle-1]
 		var reduction float64
 		if prevMSE > 0 {
-			reduction = (prevMSE - mseCycle) / prevMSE * 100
+			reduction = (prevMSE - trainMSE) / prevMSE * 100
 		}
 
 		// Print per-cycle result.
 		arrow := "↓"
-		if mseCycle > prevMSE {
+		if trainMSE > prevMSE {
 			arrow = "↑"
-		} else if math.Abs(mseCycle-prevMSE) < 1e-9 {
+		} else if math.Abs(trainMSE-prevMSE) < 1e-9 {
 			arrow = "→"
 		}
-		fmt.Printf("[Cycle %d/%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-			cycle, maxCycles, mseCycle, arrow, math.Abs(reduction))
+		if testRows != nil {
+			fmt.Printf("[Cycle %d/%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+				cycle, maxCycles, trainMSE, testMSE, arrow, math.Abs(reduction))
+		} else {
+			fmt.Printf("[Cycle %d/%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+				cycle, maxCycles, trainMSE, arrow, math.Abs(reduction))
+		}
 
 		// ─── CONVERGENCE CHECK (after printing MSE for this cycle) ─────────
 		if cycle >= minCycles {
-			improvement := (prevMSE - mseCycle) / prevMSE
+			improvement := (prevMSE - trainMSE) / prevMSE
 			if improvement < convergenceEps {
 				fmt.Printf("\n[Converged at cycle %d] Improvement %.6f fell below threshold %.6f\n",
 					cycle, improvement, convergenceEps)
@@ -129,15 +168,33 @@ func main() {
 
 	// ─── FINAL SUMMARY AND SHUTDOWN ───────────────────────────────────────
 	fmt.Println("\n--- Final MSE History ---")
-	fmt.Printf("Cycle 0 (initial):   %.6f\n", mseHistory[0])
-	for cycle := 1; cycle <= actualCycles; cycle++ {
-		reduction := (mseHistory[cycle-1] - mseHistory[cycle]) / mseHistory[cycle-1] * 100
-		fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n",
-			cycle, mseHistory[cycle], reduction)
-	}
+	if testRows != nil {
+		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f\n", trainMSEHistory[0], testMSEHistory[0])
+		for cycle := 1; cycle <= actualCycles; cycle++ {
+			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement)\n",
+				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction)
+		}
+		finalTrain := trainMSEHistory[actualCycles]
+		finalTest := testMSEHistory[actualCycles]
+		gap := 0.0
+		if finalTrain > 0 {
+			gap = (finalTest - finalTrain) / finalTrain * 100
+		}
+		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
+		fmt.Printf("Final test  MSE: %.6f\n", finalTest)
+		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
+	} else {
+		fmt.Printf("Cycle 0 (initial):   %.6f\n", trainMSEHistory[0])
+		for cycle := 1; cycle <= actualCycles; cycle++ {
+			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n",
+				cycle, trainMSEHistory[cycle], reduction)
+		}
 
-	totalReduction := (mseHistory[0] - mseHistory[actualCycles]) / mseHistory[0] * 100
-	fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", actualCycles, totalReduction)
+		totalReduction := (trainMSEHistory[0] - trainMSEHistory[actualCycles]) / trainMSEHistory[0] * 100
+		fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", actualCycles, totalReduction)
+	}
 
 	// Close P_W channels to shut down weight place goroutines.
 	close(pw0Reads)
