@@ -12,10 +12,14 @@ import (
 	"time"
 )
 
-const numCycles = 10
+const (
+	maxCycles      = 100  // hard cap — never run more than this
+	minCycles      = 5    // always run at least this many cycles regardless of improvement
+	convergenceEps = 0.01 // stop when MSE improvement between cycles drops below this
+)
 
 func main() {
-	fmt.Println("=== Booting KAN CPN Engine (Multi-Cycle Training) ===")
+	fmt.Println("=== Booting KAN CPN Engine (Convergence-Driven Training) ===")
 
 	// ─── DATASET SELECTION ────────────────────────────────────────────────
 	dateFlag := flag.String("date", "data.csv", "dataset CSV filename")
@@ -49,10 +53,10 @@ func main() {
 	// ─── SAVE INITIAL WEIGHTS AND COMPUTE MSE AT CYCLE 0 ───────────────────
 	initialW0 := NewSplineWeights(5, 3)
 	initialW1 := NewSplineWeights(5, 3)
-	mseHistory := make([]float64, numCycles+1)
+	mseHistory := make([]float64, maxCycles+1)
 	mseHistory[0] = computeMSE(rows, &initialW0, &initialW1)
 
-	fmt.Printf("\n--- Multi-Cycle Training: %d cycles ---\n", numCycles)
+	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
 	fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", mseHistory[0])
 
 	// ─── CREATE P_W ONCE — PERSISTS ACROSS ALL CYCLES ──────────────────────
@@ -64,11 +68,12 @@ func main() {
 	go P_W_SplineWeightPlace(0, NewSplineWeights(5, 3), pw0Reads, pw0Updates)
 	go P_W_SplineWeightPlace(1, NewSplineWeights(5, 3), pw1Reads, pw1Updates)
 
-	// ─── MAIN TRAINING LOOP ───────────────────────────────────────────────
-	for cycle := 1; cycle <= numCycles; cycle++ {
+	// ─── MAIN TRAINING LOOP WITH CONVERGENCE DETECTION ────────────────────
+	actualCycles := 0
+	for cycle := 1; cycle <= maxCycles; cycle++ {
 		// Run one forward+backward pass with fresh per-cycle channels/workers.
 		err := runTrainingCycle(
-			cycle, numCycles, dataFilename, totalRows,
+			cycle, maxCycles, dataFilename, totalRows,
 			pw0Reads, pw0Updates, pw1Reads, pw1Updates,
 		)
 		if err != nil {
@@ -86,6 +91,7 @@ func main() {
 		// Compute MSE with current weights on full dataset.
 		mseCycle := computeMSE(rows, cycleW0, cycleW1)
 		mseHistory[cycle] = mseCycle
+		actualCycles = cycle
 
 		// Compute reduction percentage vs previous cycle.
 		prevMSE := mseHistory[cycle-1]
@@ -102,20 +108,36 @@ func main() {
 			arrow = "→"
 		}
 		fmt.Printf("[Cycle %d/%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-			cycle, numCycles, mseCycle, arrow, math.Abs(reduction))
+			cycle, maxCycles, mseCycle, arrow, math.Abs(reduction))
+
+		// ─── CONVERGENCE CHECK (after printing MSE for this cycle) ─────────
+		if cycle >= minCycles {
+			improvement := (prevMSE - mseCycle) / prevMSE
+			if improvement < convergenceEps {
+				fmt.Printf("\n[Converged at cycle %d] Improvement %.6f fell below threshold %.6f\n",
+					cycle, improvement, convergenceEps)
+				break
+			}
+		}
+
+		// ─── MAX CYCLES SAFETY CHECK ────────────────────────────────────
+		if cycle >= maxCycles {
+			fmt.Printf("\n[Max cycles reached] Stopped at cycle %d\n", maxCycles)
+			break
+		}
 	}
 
 	// ─── FINAL SUMMARY AND SHUTDOWN ───────────────────────────────────────
 	fmt.Println("\n--- Final MSE History ---")
 	fmt.Printf("Cycle 0 (initial):   %.6f\n", mseHistory[0])
-	for cycle := 1; cycle <= numCycles; cycle++ {
+	for cycle := 1; cycle <= actualCycles; cycle++ {
 		reduction := (mseHistory[cycle-1] - mseHistory[cycle]) / mseHistory[cycle-1] * 100
 		fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n",
 			cycle, mseHistory[cycle], reduction)
 	}
 
-	totalReduction := (mseHistory[0] - mseHistory[numCycles]) / mseHistory[0] * 100
-	fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", numCycles, totalReduction)
+	totalReduction := (mseHistory[0] - mseHistory[actualCycles]) / mseHistory[0] * 100
+	fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", actualCycles, totalReduction)
 
 	// Close P_W channels to shut down weight place goroutines.
 	close(pw0Reads)
