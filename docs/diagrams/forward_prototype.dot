@@ -1,44 +1,46 @@
-digraph CPNKAN {  
-    // Graph direction: Top to Bottom 
-    // In this example there is X1,X2 and Y1 
-    rankdir=LR;  
-      
-    // Set default font  
-    node [fontname="Helvetica,Arial,sans-serif"];  
+digraph CPNKAN {
+    // Full forward pass — KAN-CPN prototype
+    // Methodology: Actor Model CPN (Places = goroutines, Arcs = channels)
+    rankdir=LR;
+
+    node [fontname="Helvetica,Arial,sans-serif"];
     edge [fontname="Helvetica,Arial,sans-serif", fontsize=10];
-    // --- Define Transitions (Rectangles) ---  
-    node [shape=box, style=solid, margin=0.2];  
-    T1_LoadCSVTransition [label="T1_LoadCSVTransition: Source (CSV)"];  
-    T2_StamperTransition [label="T2_StamperTransition: Add Trace ID"];
-    T3_SplitterTransition [label="T3_SplitterTransition: Splitter Splits Data into X and X,Y"];
-    // B-Spline Transition for Test Data
-    T4_1 [label="T4_1: B-Spline Interpolation for Test Data"];
-    T4_2 [label="T4_2: B-Spline Interpolation for Test Data"];
-    // Sum activation function
-    T5 [label="T5: Sum Activation Function"];
-    // --- Define Places (Circles) ---  
-    node [shape=circle, style=solid, margin=0.2];  
-    P1_RawDataPlace [label="P1_RawDataPlace: Raw Data"];  
-    P2_SmartPlace [label="P2_SmartPlace: Trace ID Added"];
-    S3_FeaturePlace_1 [label="S3_FeaturePlace_1: Split 1: X[1], Y[n]"];
-    S3_FeaturePlace_2 [label="S3_FeaturePlace_2: Split 2: X[2], Y[n]"];   
-    P20 [label="P20: X[n], Y[n], TraceID"];
-    P4 [label="P4: B-Spline Interpolated Data"];
-    //
 
-    // --- Define Edges (Arcs) ---
-    T1_LoadCSVTransition->P1_RawDataPlace [label="X[n],Y[n]"];
-    P1_RawDataPlace->T2_StamperTransition [label="X[n],Y[n]"];
-    T2_StamperTransition->P2_SmartPlace [label="X[n],TraceID"];
-    P2_SmartPlace->T3_SplitterTransition [label="X[n],Y[n],TraceID"];
-    T3_SplitterTransition->S3_FeaturePlace_1 [label="X[1],Y[n],TraceID"];
-    T3_SplitterTransition->S3_FeaturePlace_2 [label="X[2],Y[n],TraceID"];
-    S3_FeaturePlace_1->T4_1 [label="X[1],Y[n],TraceID"];
-    S3_FeaturePlace_2->T4_2 [label="X[2],Y[n],TraceID"];
-    T4_1->P4 [label="B-Spline Interpolated X[1],Y[n],TraceID"];
-    T4_2->P4 [label="B-Spline Interpolated X[2],Y[n],TraceID"];
-    P4->T5 [label="B-Spline Interpolated X[1],X[2],Y[n],TraceID"];
-    // Keep full data for calculatting ERROR and back propagation
-    T3_SplitterTransition->P20 [label="Test Data     (X[n],Y[n],TraceID)"];
+    // --- Transitions (Rectangles) ---
+    node [shape=box, style=filled, fillcolor="#F5C4B3", color="#993C1D", margin=0.2];
+    T1 [label="T1_LoadCSVTransition\nSource (CSV)"];
+    T2 [label="T2_StamperTransition\nAdd TraceID"];
+    T3 [label="T3_SplitterTransition\nSplit X into features + fat token"];
+    T4_0 [label="T4_0: BSplineTransition\nphi(X[0])"];
+    T4_1 [label="T4_1: BSplineTransition\nphi(X[1])"];
+    T5 [label="T5_SumTransition\nSum: Σ phi(Xi) → prediction"];
 
-}  
+    // --- Places (Circles) ---
+    node [shape=circle, style=filled, fillcolor="#9FE1CB", color="#0F6E56", margin=0.2];
+    P1 [label="P1\nRaw Data"];
+    P2 [label="P2\nStaging\n(TraceID added)"];
+    S3_0 [label="S3_0\nFeature Vault\nX[0]"];
+    S3_1 [label="S3_1\nFeature Vault\nX[1]"];
+    P4 [label="P4\nAggregation\n(fan-in sync)"];
+
+    // --- Test data vault (distinct role — backprop anchor) ---
+    node [shape=circle, style=filled, fillcolor="#CECBF6", color="#3C3489", margin=0.2];
+    S10 [label="S10\nTest Data Vault\nX[n], Y[n], TraceID"];
+
+    // --- Ingress arcs (solid — normal push) ---
+    T1  -> P1  [label="RawData\nX[n], Y[n]"];
+    P1  -> T2  [label="RawData\nX[n], Y[n]"];
+    T2  -> P2  [label="Envelope\nX[n], Y[n], TraceID"];
+    P2  -> T3  [label="Envelope\nX[n], Y[n], TraceID"];
+    T3  -> S3_0 [label="Micro-token\nX[0], Y, TraceID"];
+    T3  -> S3_1 [label="Micro-token\nX[1], Y, TraceID"];
+    S3_0 -> T4_0 [label="Micro-token\nX[0], Y, TraceID"];
+    S3_1 -> T4_1 [label="Micro-token\nX[1], Y, TraceID"];
+    T4_0 -> P4  [label="Activated\nphi(X[0]), Y, TraceID"];
+    T4_1 -> P4  [label="Activated\nphi(X[1]), Y, TraceID"];
+    P4  -> T5  [label="AggregatedToken\nPhi[0..n], Y, TraceID"];
+
+    // --- Fat token arc (dashed — full X,Y carried for backprop) ---
+    T3 -> S10 [label="Fat token\nX[n], Y[n], TraceID",
+               style=dashed, color="#534AB7", fontcolor="#534AB7"];
+}

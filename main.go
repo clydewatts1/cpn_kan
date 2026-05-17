@@ -1,127 +1,316 @@
 package main
 
 import (
+	"encoding/csv"
+	"flag"
 	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 )
 
+const numCycles = 10
+
 func main() {
-	fmt.Println("=== Booting KAN CPN Engine ===")
+	fmt.Println("=== Booting KAN CPN Engine (Multi-Cycle Training) ===")
 
-	// ---------------------------------------------------------
-	// 1. INGESTION LAYER (S1 & T1)
-	// ---------------------------------------------------------
-	// Create the communication wires for S1
-	s1Ingress := make(chan RawData, 10)
-	s1Requests := make(chan RawTokenRequest, 10)
+	// ─── DATASET SELECTION ────────────────────────────────────────────────
+	dateFlag := flag.String("date", "data.csv", "dataset CSV filename")
+	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
+	flag.Parse()
 
-	// Start S1 as an active background Goroutine
-	go P1_RawDataPlace(s1Ingress, s1Requests)
+	dataFilename := *dateFlag
+	if *shortDFlag != "" {
+		dataFilename = *shortDFlag
+	}
 
-	// Start T1 (The CSV Loader) in the main thread.
-	// Since we know our dummy data.csv has exactly 3 rows, we set totalRows.
-	const totalRows = 3
-	err := T1_LoadCSVTransition("data.csv", s1Ingress)
+	totalRows, err := countCSVRows(dataFilename)
+	if err != nil {
+		fmt.Printf("Engine Failed: %v\n", err)
+		return
+	}
+	if totalRows == 0 {
+		fmt.Printf("Engine Failed: dataset %s contains no rows\n", dataFilename)
+		return
+	}
+
+	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
+
+	// ─── LOAD CSV FOR VERIFICATION ACROSS ALL CYCLES ──────────────────────
+	rows, err := loadCSVRows(dataFilename)
 	if err != nil {
 		fmt.Printf("Engine Failed: %v\n", err)
 		return
 	}
 
-	// T1 is finished reading the file, so we close its ingress pipe.
-	// This tells the S1 Goroutine that no more data will ever arrive.
+	// ─── SAVE INITIAL WEIGHTS AND COMPUTE MSE AT CYCLE 0 ───────────────────
+	initialW0 := NewSplineWeights(5, 3)
+	initialW1 := NewSplineWeights(5, 3)
+	mseHistory := make([]float64, numCycles+1)
+	mseHistory[0] = computeMSE(rows, &initialW0, &initialW1)
+
+	fmt.Printf("\n--- Multi-Cycle Training: %d cycles ---\n", numCycles)
+	fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", mseHistory[0])
+
+	// ─── CREATE P_W ONCE — PERSISTS ACROSS ALL CYCLES ──────────────────────
+	pw0Reads := make(chan WeightReadRequest, 10)
+	pw0Updates := make(chan WeightUpdateRequest, 10)
+	pw1Reads := make(chan WeightReadRequest, 10)
+	pw1Updates := make(chan WeightUpdateRequest, 10)
+
+	go P_W_SplineWeightPlace(0, NewSplineWeights(5, 3), pw0Reads, pw0Updates)
+	go P_W_SplineWeightPlace(1, NewSplineWeights(5, 3), pw1Reads, pw1Updates)
+
+	// ─── MAIN TRAINING LOOP ───────────────────────────────────────────────
+	for cycle := 1; cycle <= numCycles; cycle++ {
+		// Run one forward+backward pass with fresh per-cycle channels/workers.
+		err := runTrainingCycle(
+			cycle, numCycles, dataFilename, totalRows,
+			pw0Reads, pw0Updates, pw1Reads, pw1Updates,
+		)
+		if err != nil {
+			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
+			return
+		}
+
+		// Read current weight snapshots from P_W (which survived the cycle).
+		pwInbox := make(chan *SplineWeights, 1)
+		pw0Reads <- WeightReadRequest{ReplyTo: pwInbox}
+		cycleW0 := <-pwInbox
+		pw1Reads <- WeightReadRequest{ReplyTo: pwInbox}
+		cycleW1 := <-pwInbox
+
+		// Compute MSE with current weights on full dataset.
+		mseCycle := computeMSE(rows, cycleW0, cycleW1)
+		mseHistory[cycle] = mseCycle
+
+		// Compute reduction percentage vs previous cycle.
+		prevMSE := mseHistory[cycle-1]
+		var reduction float64
+		if prevMSE > 0 {
+			reduction = (prevMSE - mseCycle) / prevMSE * 100
+		}
+
+		// Print per-cycle result.
+		arrow := "↓"
+		if mseCycle > prevMSE {
+			arrow = "↑"
+		} else if math.Abs(mseCycle-prevMSE) < 1e-9 {
+			arrow = "→"
+		}
+		fmt.Printf("[Cycle %d/%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+			cycle, numCycles, mseCycle, arrow, math.Abs(reduction))
+	}
+
+	// ─── FINAL SUMMARY AND SHUTDOWN ───────────────────────────────────────
+	fmt.Println("\n--- Final MSE History ---")
+	fmt.Printf("Cycle 0 (initial):   %.6f\n", mseHistory[0])
+	for cycle := 1; cycle <= numCycles; cycle++ {
+		reduction := (mseHistory[cycle-1] - mseHistory[cycle]) / mseHistory[cycle-1] * 100
+		fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n",
+			cycle, mseHistory[cycle], reduction)
+	}
+
+	totalReduction := (mseHistory[0] - mseHistory[numCycles]) / mseHistory[0] * 100
+	fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", numCycles, totalReduction)
+
+	// Close P_W channels to shut down weight place goroutines.
+	close(pw0Reads)
+	close(pw0Updates)
+	close(pw1Reads)
+	close(pw1Updates)
+
+	fmt.Println("\n=== Engine Shutdown Cleanly ===")
+}
+
+// ─── PER-CYCLE TRAINING ORCHESTRATION ──────────────────────────────────────
+
+// runTrainingCycle orchestrates one complete forward+backward training pass.
+// It creates fresh per-cycle channels and workers, but reuses the persistent P_W.
+func runTrainingCycle(
+	cycle, numCycles int,
+	dataFilename string,
+	totalRows int,
+	pw0Reads chan WeightReadRequest,
+	pw0Updates chan WeightUpdateRequest,
+	pw1Reads chan WeightReadRequest,
+	pw1Updates chan WeightUpdateRequest,
+) error {
+	// ─── INGESTION LAYER ──────────────────────────────────────────────────
+	s1Ingress := make(chan RawData, 10)
+	s1Requests := make(chan RawTokenRequest, 10)
+	go P1_RawDataPlace(s1Ingress, s1Requests)
+
+	err := T1_LoadCSVTransition(dataFilename, s1Ingress)
+	if err != nil {
+		return fmt.Errorf("T1 failed: %w", err)
+	}
 	close(s1Ingress)
 
-	// ---------------------------------------------------------
-	// 2. STAGING LAYER (S2)
-	// ---------------------------------------------------------
-	// Create the wires for S2 (The vault that holds Envelopes with TraceIDs)
+	// ─── STAGING LAYER ────────────────────────────────────────────────────
 	s2Ingress := make(chan Envelope, 10)
 	s2Requests := make(chan TokenRequest, 10)
-
-	// Start S2 as an active background Goroutine
 	go P2_SmartPlace(s2Ingress, s2Requests)
 
-	// ---------------------------------------------------------
-	// 3. SPLIT FEATURE VAULTS (S3 - X1 and X2)
-	// ---------------------------------------------------------
-	// Setup the vault for the first feature (X1)
+	// ─── FEATURE VAULTS (S3) ──────────────────────────────────────────────
 	s3_0_Ingress := make(chan Envelope, 10)
 	s3_0_Requests := make(chan TokenRequest, 10)
-	go S3_FeaturePlace(0, s3_0_Ingress, s3_0_Requests) // Spawns the Actor for X1
+	go S3_FeaturePlace(0, s3_0_Ingress, s3_0_Requests)
 
-	// Setup the vault for the second feature (X2)
 	s3_1_Ingress := make(chan Envelope, 10)
 	s3_1_Requests := make(chan TokenRequest, 10)
-	go S3_FeaturePlace(1, s3_1_Ingress, s3_1_Requests) // Spawns the Actor for X2
+	go S3_FeaturePlace(1, s3_1_Ingress, s3_1_Requests)
 
-	// Package the feature ingresses into a slice so T3 can easily loop over them
 	s3Ingresses := []chan<- Envelope{s3_0_Ingress, s3_1_Ingress}
 
-	// ---------------------------------------------------------
-	// 4. TEST DATA VAULT (S10)
-	// ---------------------------------------------------------
-	// Setup the vault for the completely unmodified original vector
+	// ─── TEST DATA VAULT (S10) ────────────────────────────────────────────
 	s10Ingress := make(chan Envelope, 10)
 	s10Requests := make(chan TokenRequest, 10)
-	go S10_TestDataPlace(s10Ingress, s10Requests) // Spawns the Actor for original data
+	go S10_TestDataPlace(s10Ingress, s10Requests)
 
-	// ---------------------------------------------------------
-	// 5. START THE WORKERS (T2 & T3)
-	// ---------------------------------------------------------
+	// ─── B-SPLINE TRANSITIONS (T4) ────────────────────────────────────────
+	t4_0 := NewBSplineTransition(0, 5, 3)
+	t4_1 := NewBSplineTransition(1, 5, 3)
+
+	// ─── AGGREGATION PLACE (P4) ───────────────────────────────────────────
+	p4Ingress := make(chan Envelope, 10)
+	p4Requests := make(chan AggregatedTokenRequest, 10)
+	go P4_AggregationPlace(p4Ingress, p4Requests, 2)
+
+	// ─── LOSS PLACE (P_Loss) ──────────────────────────────────────────────
+	pLossIngress := make(chan ErrorToken, 10)
+	pLossRequests := make(chan ErrorRequest, 10)
+	go P_Loss_LossPlace(pLossIngress, pLossRequests)
+
+	// ─── BACKPROP TRANSITIONS (T6) ────────────────────────────────────────
+	t6_0 := NewBackpropTransition(0, 0.001, 5, 3)
+	t6_1 := NewBackpropTransition(1, 0.001, 5, 3)
+
+	// ─── START ALL WORKERS ────────────────────────────────────────────────
 	var wg sync.WaitGroup
-	wg.Add(2) // We are tracking two background workers (T2 and T3)
 
-	// Start T2 (The Stamper) - Pulls from S1, pushes to S2
+	wg.Add(4)
 	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
-
-	// Start T3 (The Splitter) - Pulls from S2, splits to S3 arrays AND pushes original to S10
 	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
+	go t4_0.Run(s3_0_Requests, pw0Reads, p4Ingress, totalRows, &wg)
+	go t4_1.Run(s3_1_Requests, pw1Reads, p4Ingress, totalRows, &wg)
 
-	// ---------------------------------------------------------
-	// 6. WAIT AND CLEANUP
-	// ---------------------------------------------------------
-	// The main function pauses here until T2 and T3 call wg.Done()
+	wg.Add(1)
+	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
+
+	wg.Add(2)
+	go t6_0.Run(pLossRequests, s10Requests, pw0Reads, pw0Updates, totalRows, &wg)
+	go t6_1.Run(pLossRequests, s10Requests, pw1Reads, pw1Updates, totalRows, &wg)
+
+	// Wait for all workers to complete this cycle.
 	wg.Wait()
 
-	// Close upstream ingresses so the Smart Place Actors know no more data is coming
+	// ─── CLEANUP PER-CYCLE CHANNELS ───────────────────────────────────────
 	close(s2Ingress)
 	close(s3_0_Ingress)
 	close(s3_1_Ingress)
 	close(s10Ingress)
-
-	// Give the Smart Places a fraction of a second to finish locking the final tokens
+	close(p4Ingress)
+	close(pLossIngress)
 	time.Sleep(50 * time.Millisecond)
 
-	// ---------------------------------------------------------
-	// 7. VERIFICATION (Simulate Downstream B-Splines)
-	// ---------------------------------------------------------
-	fmt.Println("\n--- Testing Destination Vaults (Simulating downstream B-Splines) ---")
+	return nil
+}
 
-	// Create a private inbox to receive the answers
-	myInbox := make(chan *Envelope)
-	testTraceID := uint64(2) // Let's try to extract TraceID #2
+// csvRow holds one parsed row from the dataset.
+type csvRow struct {
+	X []float64
+	Y float64
+}
 
-	// Consume X1 from S3_0
-	s3_0_Requests <- TokenRequest{TraceID: testTraceID, PeekOnly: false, ReplyTo: myInbox}
-	tokenX1 := <-myInbox
-	if tokenX1 != nil {
-		fmt.Printf("<- SUCCESS! Extracted X1 from S3_0: %v\n", tokenX1.X)
+// loadCSVRows reads the entire dataset into memory for verification.
+func loadCSVRows(filename string) ([]csvRow, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open %s: %w", filename, err)
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	var rows []csvRow
+
+	for {
+		record, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed reading %s: %w", filename, err)
+		}
+		if len(record) < 2 {
+			continue
+		}
+
+		var xVals []float64
+		for _, s := range record[:len(record)-1] {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid float %q: %w", s, err)
+			}
+			xVals = append(xVals, v)
+		}
+
+		y, err := strconv.ParseFloat(record[len(record)-1], 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid target %q: %w", record[len(record)-1], err)
+		}
+
+		rows = append(rows, csvRow{X: xVals, Y: y})
 	}
 
-	// Consume X2 from S3_1
-	s3_1_Requests <- TokenRequest{TraceID: testTraceID, PeekOnly: false, ReplyTo: myInbox}
-	tokenX2 := <-myInbox
-	if tokenX2 != nil {
-		fmt.Printf("<- SUCCESS! Extracted X2 from S3_1: %v\n", tokenX2.X)
-	}
+	return rows, nil
+}
 
-	// Consume Original from S10
-	s10Requests <- TokenRequest{TraceID: testTraceID, PeekOnly: false, ReplyTo: myInbox}
-	tokenOrig := <-myInbox
-	if tokenOrig != nil {
-		fmt.Printf("<- SUCCESS! Extracted Original Data from S10: X:%v, Y:%v\n", tokenOrig.X, tokenOrig.Y)
+// computeMSE evaluates the KAN on every row and returns the mean squared error.
+// Works for any number of rows and any weight snapshot.
+func computeMSE(rows []csvRow, w0, w1 *SplineWeights) float64 {
+	if len(rows) == 0 {
+		return 0
 	}
+	sum := 0.0
+	for _, row := range rows {
+		phi0 := EvaluateSpline(row.X[0], w0.Weights, w0.Grid, w0.Order)
+		phi1 := EvaluateSpline(row.X[1], w1.Weights, w1.Grid, w1.Order)
+		pred := phi0 + phi1
+		diff := row.Y - pred
+		sum += diff * diff
+	}
+	return sum / float64(len(rows))
+}
 
-	fmt.Println("\n=== Engine Shutdown Cleanly ===")
+// countCSVRows counts data rows in a CSV file so worker loops know
+// exactly how many samples T1 will ingest.
+func countCSVRows(filename string) (int, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open dataset %s: %w", filename, err)
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	count := 0
+	for {
+		_, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("failed reading dataset %s: %w", filename, err)
+		}
+		count++
+	}
+	return count, nil
+}
+
+// abs returns the absolute value of x.
+func abs(x float64) float64 {
+	return math.Abs(x)
 }

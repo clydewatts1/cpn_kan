@@ -68,3 +68,50 @@ type TokenRequest struct {
 	// Why? Because if the Place doesn't have the token, it can send back 'nil' (nothing).
 	ReplyTo chan *Envelope
 }
+
+// ---------------------------------------------------------
+// PHASE 2 TYPES — Backward pass: weights, loss, gradients
+// ---------------------------------------------------------
+
+// SplineWeights is the data packet that P_W serves to its readers.
+// It carries everything a transition needs to evaluate or differentiate the spline.
+// T4 reads it to compute phi(x) on the forward pass.
+// T6 reads it to compute the gradient on the backward pass.
+type SplineWeights struct {
+	Grid    []float64
+	Weights []float64
+	Order   int
+}
+
+// WeightReadRequest is the "read" message sent to a P_W SplineWeightPlace.
+// Both T4 (forward) and T6 (backward) send this to get the current weights.
+// It is always a peek — reading weights never removes them from the Place.
+type WeightReadRequest struct {
+	// ReplyTo is where P_W will send a snapshot of the current weights.
+	ReplyTo chan *SplineWeights
+}
+
+// WeightUpdateRequest is the "write" message T6 sends to P_W after computing
+// the gradient. P_W replaces its internal weights and acknowledges.
+type WeightUpdateRequest struct {
+	NewWeights []float64
+	// ReplyTo receives 'true' once P_W has committed the update.
+	ReplyTo chan bool
+}
+
+// ErrorToken is the payload of P_Loss. T5 produces one per training sample
+// and pushes it downstream for T6 to consume during the backward pass.
+type ErrorToken struct {
+	TraceID    uint64
+	Error      float64 // TrueY - Prediction
+	Prediction float64
+	TrueY      float64
+}
+
+// ErrorRequest is how T6 queries P_Loss for a specific error token.
+// It follows the same two-phase peek/consume pattern as TokenRequest.
+type ErrorRequest struct {
+	TraceID  uint64
+	PeekOnly bool
+	ReplyTo  chan *ErrorToken
+}
