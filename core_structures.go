@@ -2,29 +2,27 @@
 // In a larger project, you might put these in a separate folder (package) like 'types' or 'engine'.
 package main
 
-
 // RawData represents the raw information as it first enters your system,
 // before it gets picked up by the orchestration engine.
 type RawData struct {
 	// X represents our input features.
-	// By using a Go slice ([]float64), it can hold a single number [1.5], 
+	// By using a Go slice ([]float64), it can hold a single number [1.5],
 	// a 2D coordinate [1.5, 2.0], or an N-dimensional mathematical vector.
-	X []float64 
+	X []float64
 
 	// Y represents our target or expected output.
 	// We also use a slice here in case your target is multi-dimensional.
-	Y []float64 
+	Y []float64
 }
 
 // Envelope is the "Colored Token" that moves through your Petri Net.
 // It wraps the raw mathematical data with routing metadata.
 type Envelope struct {
 	// TraceID is the unique identifier for this specific piece of data.
-	// This is critical. When data splits (like X[1] and X[2] in your diagram), 
+	// This is critical. When data splits (like X[1] and X[2] in your diagram),
 	// the TraceID allows downstream Transitions to match them back together.
-	TraceID uint64 
+	TraceID uint64
 
-	
 	// FeatureIndices (The precise "Color" of the token)
 	// This slice holds the exact original indices of the data currently inside X.
 	// - If it holds the whole original array [X0, X1, X2], this might be [0, 1, 2]
@@ -33,10 +31,9 @@ type Envelope struct {
 	FeatureIndices []int
 
 	// The actual mathematical payload
-	X []float64 
-	Y []float64 
+	X []float64
+	Y []float64
 }
-
 
 // ---------------------------------------------------------
 // 2. THE ACTOR MESSAGES (How Transitions talk to Places)
@@ -52,22 +49,22 @@ type RawTokenRequest struct {
 	ReplyTo chan *RawData
 }
 
-// TokenRequest is the formal "letter" a Transition sends to a Smart Place 
+// TokenRequest is the formal "letter" a Transition sends to a Smart Place
 // when it wants to query or extract an Envelope.
 type TokenRequest struct {
 	// TraceID tells the Place exactly which token the Transition is looking for.
-	TraceID uint64 
+	TraceID uint64
 
 	// PeekOnly controls the "Two-Phase Commit".
 	// If true: "Just tell me if you have it, but don't delete it." (Phase 1)
 	// If false: "I am ready. Give it to me and delete it from your vault." (Phase 2)
-	PeekOnly bool 
+	PeekOnly bool
 
 	// ReplyTo is a private channel created by the Transition.
-	// The Transition slips this empty channel into the request so the Place 
+	// The Transition slips this empty channel into the request so the Place
 	// has a secure, direct wire to send the answer back.
-	// 
-	// We use a pointer (*Envelope) instead of a regular Envelope. 
+	//
+	// We use a pointer (*Envelope) instead of a regular Envelope.
 	// Why? Because if the Place doesn't have the token, it can send back 'nil' (nothing).
-	ReplyTo chan *Envelope 
+	ReplyTo chan *Envelope
 }
