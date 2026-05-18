@@ -13,21 +13,23 @@ import (
 )
 
 const (
-	maxCycles      = 100  // hard cap — never run more than this
-	minCycles      = 5    // always run at least this many cycles regardless of improvement
-	convergenceEps = 0.01 // stop when MSE improvement between cycles drops below this
+	gridSize       = 5
+	order          = 3
+	learningRate   = 0.0005
+	maxCycles      = 100
+	minCycles      = 5
+	convergenceEps = 0.01
 )
 
 func main() {
-	fmt.Println("=== Booting KAN CPN Engine (Convergence-Driven Training) ===")
+	fmt.Println("=== Booting Two-Layer KAN CPN Engine (2-2-1) ===")
 
-	// ─── DATASET SELECTION ────────────────────────────────────────────────
-	dateFlag := flag.String("date", "data.csv", "dataset CSV filename")
+	dataFlag := flag.String("data", "data.csv", "dataset CSV filename")
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
 	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
 	flag.Parse()
 
-	dataFilename := *dateFlag
+	dataFilename := *dataFlag
 	if *shortDFlag != "" {
 		dataFilename = *shortDFlag
 	}
@@ -42,7 +44,11 @@ func main() {
 		return
 	}
 
-	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
+	rows, err := loadCSVRows(dataFilename)
+	if err != nil {
+		fmt.Printf("Engine Failed: %v\n", err)
+		return
+	}
 
 	var testRows []csvRow
 	if *testFlag != "" {
@@ -55,7 +61,6 @@ func main() {
 			fmt.Printf("Engine Failed: dataset %s contains no rows\n", *testFlag)
 			return
 		}
-
 		testRows, err = loadCSVRows(*testFlag)
 		if err != nil {
 			fmt.Printf("Engine Failed: %v\n", err)
@@ -63,22 +68,22 @@ func main() {
 		}
 	}
 
-	// ─── LOAD CSV FOR VERIFICATION ACROSS ALL CYCLES ──────────────────────
-	rows, err := loadCSVRows(dataFilename)
-	if err != nil {
-		fmt.Printf("Engine Failed: %v\n", err)
-		return
-	}
+	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
-	// ─── SAVE INITIAL WEIGHTS AND COMPUTE MSE AT CYCLE 0 ───────────────────
-	initialW0 := NewSplineWeights(5, 3)
-	initialW1 := NewSplineWeights(5, 3)
+	initialW00 := NewSplineWeights(gridSize, order)
+	initialW01 := NewSplineWeights(gridSize, order)
+	initialW10 := NewSplineWeights(gridSize, order)
+	initialW11 := NewSplineWeights(gridSize, order)
+	initialW20 := NewSplineWeights(gridSize, order)
+	initialW21 := NewSplineWeights(gridSize, order)
+
 	trainMSEHistory := make([]float64, maxCycles+1)
-	trainMSEHistory[0] = computeMSE(rows, &initialW0, &initialW1)
+	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
+
 	var testMSEHistory []float64
 	if testRows != nil {
 		testMSEHistory = make([]float64, maxCycles+1)
-		testMSEHistory[0] = computeMSE(testRows, &initialW0, &initialW1)
+		testMSEHistory[0] = computeMSE(testRows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
 	}
 
 	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
@@ -88,59 +93,84 @@ func main() {
 		fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", trainMSEHistory[0])
 	}
 
-	// ─── CREATE P_W ONCE — PERSISTS ACROSS ALL CYCLES ──────────────────────
-	pw0Reads := make(chan WeightReadRequest, 10)
-	pw0Updates := make(chan WeightUpdateRequest, 10)
-	pw1Reads := make(chan WeightReadRequest, 10)
-	pw1Updates := make(chan WeightUpdateRequest, 10)
+	// Six persistent weight places, one per edge:
+	// w00 (x0->h0), w01 (x0->h1), w10 (x1->h0), w11 (x1->h1), w20 (h0->out), w21 (h1->out)
+	pw00Reads := make(chan WeightReadRequest, 20)
+	pw00Updates := make(chan WeightUpdateRequest, 20)
+	pw01Reads := make(chan WeightReadRequest, 20)
+	pw01Updates := make(chan WeightUpdateRequest, 20)
+	pw10Reads := make(chan WeightReadRequest, 20)
+	pw10Updates := make(chan WeightUpdateRequest, 20)
+	pw11Reads := make(chan WeightReadRequest, 20)
+	pw11Updates := make(chan WeightUpdateRequest, 20)
+	pw20Reads := make(chan WeightReadRequest, 20)
+	pw20Updates := make(chan WeightUpdateRequest, 20)
+	pw21Reads := make(chan WeightReadRequest, 20)
+	pw21Updates := make(chan WeightUpdateRequest, 20)
 
-	go P_W_SplineWeightPlace(0, NewSplineWeights(5, 3), pw0Reads, pw0Updates)
-	go P_W_SplineWeightPlace(1, NewSplineWeights(5, 3), pw1Reads, pw1Updates)
+	go P_W_SplineWeightPlace(0, NewSplineWeights(gridSize, order), pw00Reads, pw00Updates)
+	go P_W_SplineWeightPlace(1, NewSplineWeights(gridSize, order), pw01Reads, pw01Updates)
+	go P_W_SplineWeightPlace(2, NewSplineWeights(gridSize, order), pw10Reads, pw10Updates)
+	go P_W_SplineWeightPlace(3, NewSplineWeights(gridSize, order), pw11Reads, pw11Updates)
+	go P_W_SplineWeightPlace(4, NewSplineWeights(gridSize, order), pw20Reads, pw20Updates)
+	go P_W_SplineWeightPlace(5, NewSplineWeights(gridSize, order), pw21Reads, pw21Updates)
 
-	// ─── MAIN TRAINING LOOP WITH CONVERGENCE DETECTION ────────────────────
 	actualCycles := 0
 	for cycle := 1; cycle <= maxCycles; cycle++ {
-		// Run one forward+backward pass with fresh per-cycle channels/workers.
 		err := runTrainingCycle(
-			cycle, maxCycles, dataFilename, totalRows,
-			pw0Reads, pw0Updates, pw1Reads, pw1Updates,
+			cycle,
+			maxCycles,
+			dataFilename,
+			totalRows,
+			pw00Reads,
+			pw00Updates,
+			pw01Reads,
+			pw01Updates,
+			pw10Reads,
+			pw10Updates,
+			pw11Reads,
+			pw11Updates,
+			pw20Reads,
+			pw20Updates,
+			pw21Reads,
+			pw21Updates,
 		)
 		if err != nil {
 			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
 			return
 		}
 
-		// Read current weight snapshots from P_W (which survived the cycle).
-		pwInbox := make(chan *SplineWeights, 1)
-		pw0Reads <- WeightReadRequest{ReplyTo: pwInbox}
-		cycleW0 := <-pwInbox
-		pw1Reads <- WeightReadRequest{ReplyTo: pwInbox}
-		cycleW1 := <-pwInbox
+		cycleW00 := readWeightSnapshot(pw00Reads)
+		cycleW01 := readWeightSnapshot(pw01Reads)
+		cycleW10 := readWeightSnapshot(pw10Reads)
+		cycleW11 := readWeightSnapshot(pw11Reads)
+		cycleW20 := readWeightSnapshot(pw20Reads)
+		cycleW21 := readWeightSnapshot(pw21Reads)
 
-		// Compute MSE with current weights on full dataset.
-		trainMSE := computeMSE(rows, cycleW0, cycleW1)
+		trainMSE := computeMSE(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 		trainMSEHistory[cycle] = trainMSE
+
 		var testMSE float64
 		if testRows != nil {
-			testMSE = computeMSE(testRows, cycleW0, cycleW1)
+			testMSE = computeMSE(testRows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 			testMSEHistory[cycle] = testMSE
 		}
+
 		actualCycles = cycle
 
-		// Compute reduction percentage vs previous cycle.
 		prevMSE := trainMSEHistory[cycle-1]
-		var reduction float64
+		reduction := 0.0
 		if prevMSE > 0 {
 			reduction = (prevMSE - trainMSE) / prevMSE * 100
 		}
 
-		// Print per-cycle result.
 		arrow := "↓"
 		if trainMSE > prevMSE {
 			arrow = "↑"
 		} else if math.Abs(trainMSE-prevMSE) < 1e-9 {
 			arrow = "→"
 		}
+
 		if testRows != nil {
 			fmt.Printf("[Cycle %d/%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
 				cycle, maxCycles, trainMSE, testMSE, arrow, math.Abs(reduction))
@@ -149,8 +179,7 @@ func main() {
 				cycle, maxCycles, trainMSE, arrow, math.Abs(reduction))
 		}
 
-		// ─── CONVERGENCE CHECK (after printing MSE for this cycle) ─────────
-		if cycle >= minCycles {
+		if cycle >= minCycles && prevMSE > 0 {
 			improvement := (prevMSE - trainMSE) / prevMSE
 			if improvement < convergenceEps {
 				fmt.Printf("\n[Converged at cycle %d] Improvement %.6f fell below threshold %.6f\n",
@@ -159,22 +188,25 @@ func main() {
 			}
 		}
 
-		// ─── MAX CYCLES SAFETY CHECK ────────────────────────────────────
 		if cycle >= maxCycles {
 			fmt.Printf("\n[Max cycles reached] Stopped at cycle %d\n", maxCycles)
 			break
 		}
 	}
 
-	// ─── FINAL SUMMARY AND SHUTDOWN ───────────────────────────────────────
 	fmt.Println("\n--- Final MSE History ---")
 	if testRows != nil {
 		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f\n", trainMSEHistory[0], testMSEHistory[0])
 		for cycle := 1; cycle <= actualCycles; cycle++ {
+			if trainMSEHistory[cycle-1] == 0 {
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle])
+				continue
+			}
 			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
 			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement)\n",
 				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction)
 		}
+
 		finalTrain := trainMSEHistory[actualCycles]
 		finalTest := testMSEHistory[actualCycles]
 		gap := 0.0
@@ -187,38 +219,50 @@ func main() {
 	} else {
 		fmt.Printf("Cycle 0 (initial):   %.6f\n", trainMSEHistory[0])
 		for cycle := 1; cycle <= actualCycles; cycle++ {
+			if trainMSEHistory[cycle-1] == 0 {
+				fmt.Printf("Cycle %d:             %.6f\n", cycle, trainMSEHistory[cycle])
+				continue
+			}
 			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n",
-				cycle, trainMSEHistory[cycle], reduction)
+			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n", cycle, trainMSEHistory[cycle], reduction)
 		}
-
-		totalReduction := (trainMSEHistory[0] - trainMSEHistory[actualCycles]) / trainMSEHistory[0] * 100
-		fmt.Printf("\nTotal reduction over %d cycles: %.2f%%\n", actualCycles, totalReduction)
 	}
 
-	// Close P_W channels to shut down weight place goroutines.
-	close(pw0Reads)
-	close(pw0Updates)
-	close(pw1Reads)
-	close(pw1Updates)
+	close(pw00Reads)
+	close(pw00Updates)
+	close(pw01Reads)
+	close(pw01Updates)
+	close(pw10Reads)
+	close(pw10Updates)
+	close(pw11Reads)
+	close(pw11Updates)
+	close(pw20Reads)
+	close(pw20Updates)
+	close(pw21Reads)
+	close(pw21Updates)
 
 	fmt.Println("\n=== Engine Shutdown Cleanly ===")
 }
 
-// ─── PER-CYCLE TRAINING ORCHESTRATION ──────────────────────────────────────
-
-// runTrainingCycle orchestrates one complete forward+backward training pass.
-// It creates fresh per-cycle channels and workers, but reuses the persistent P_W.
 func runTrainingCycle(
 	cycle, numCycles int,
 	dataFilename string,
 	totalRows int,
-	pw0Reads chan WeightReadRequest,
-	pw0Updates chan WeightUpdateRequest,
-	pw1Reads chan WeightReadRequest,
-	pw1Updates chan WeightUpdateRequest,
+	pw00Reads chan WeightReadRequest,
+	pw00Updates chan WeightUpdateRequest,
+	pw01Reads chan WeightReadRequest,
+	pw01Updates chan WeightUpdateRequest,
+	pw10Reads chan WeightReadRequest,
+	pw10Updates chan WeightUpdateRequest,
+	pw11Reads chan WeightReadRequest,
+	pw11Updates chan WeightUpdateRequest,
+	pw20Reads chan WeightReadRequest,
+	pw20Updates chan WeightUpdateRequest,
+	pw21Reads chan WeightReadRequest,
+	pw21Updates chan WeightUpdateRequest,
 ) error {
-	// ─── INGESTION LAYER ──────────────────────────────────────────────────
+	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
+
 	s1Ingress := make(chan RawData, 10)
 	s1Requests := make(chan RawTokenRequest, 10)
 	go P1_RawDataPlace(s1Ingress, s1Requests)
@@ -229,74 +273,120 @@ func runTrainingCycle(
 	}
 	close(s1Ingress)
 
-	// ─── STAGING LAYER ────────────────────────────────────────────────────
 	s2Ingress := make(chan Envelope, 10)
 	s2Requests := make(chan TokenRequest, 10)
 	go P2_SmartPlace(s2Ingress, s2Requests)
 
-	// ─── FEATURE VAULTS (S3) ──────────────────────────────────────────────
 	s3_0_Ingress := make(chan Envelope, 10)
 	s3_0_Requests := make(chan TokenRequest, 10)
-	go S3_FeaturePlace(0, s3_0_Ingress, s3_0_Requests)
+	go S3_SharedFeaturePlace(0, s3_0_Ingress, s3_0_Requests, 2)
 
 	s3_1_Ingress := make(chan Envelope, 10)
 	s3_1_Requests := make(chan TokenRequest, 10)
-	go S3_FeaturePlace(1, s3_1_Ingress, s3_1_Requests)
+	go S3_SharedFeaturePlace(1, s3_1_Ingress, s3_1_Requests, 2)
 
 	s3Ingresses := []chan<- Envelope{s3_0_Ingress, s3_1_Ingress}
 
-	// ─── TEST DATA VAULT (S10) ────────────────────────────────────────────
-	s10Ingress := make(chan Envelope, 10)
-	s10Requests := make(chan TokenRequest, 10)
+	// S10 has four layer-1 backprop readers in this architecture, so requests use a larger buffer.
+	s10Ingress := make(chan Envelope, 20)
+	s10Requests := make(chan TokenRequest, 20)
 	go S10_TestDataPlace(s10Ingress, s10Requests)
 
-	// ─── B-SPLINE TRANSITIONS (T4) ────────────────────────────────────────
-	t4_0 := NewBSplineTransition(0, 5, 3)
-	t4_1 := NewBSplineTransition(1, 5, 3)
+	pH0Ingress := make(chan Envelope, 20)
+	pH0Requests := make(chan TokenRequest, 20)
+	go P_H_HiddenPlace(0, pH0Ingress, pH0Requests, 2)
 
-	// ─── AGGREGATION PLACE (P4) ───────────────────────────────────────────
-	p4Ingress := make(chan Envelope, 10)
-	p4Requests := make(chan AggregatedTokenRequest, 10)
+	pH1Ingress := make(chan Envelope, 20)
+	pH1Requests := make(chan TokenRequest, 20)
+	go P_H_HiddenPlace(1, pH1Ingress, pH1Requests, 2)
+
+	pH0VaultIngress := make(chan Envelope, 20)
+	pH0VaultRequests := make(chan TokenRequest, 20)
+	go P_H_VaultPlace(0, pH0VaultIngress, pH0VaultRequests)
+
+	pH1VaultIngress := make(chan Envelope, 20)
+	pH1VaultRequests := make(chan TokenRequest, 20)
+	go P_H_VaultPlace(1, pH1VaultIngress, pH1VaultRequests)
+
+	p4Ingress := make(chan Envelope, 20)
+	p4Requests := make(chan AggregatedTokenRequest, 20)
 	go P4_AggregationPlace(p4Ingress, p4Requests, 2)
 
-	// ─── LOSS PLACE (P_Loss) ──────────────────────────────────────────────
-	pLossIngress := make(chan ErrorToken, 10)
-	pLossRequests := make(chan ErrorRequest, 10)
+	pLossIngress := make(chan ErrorToken, 20)
+	pLossRequests := make(chan ErrorRequest, 20)
 	go P_Loss_LossPlace(pLossIngress, pLossRequests)
 
-	// ─── BACKPROP TRANSITIONS (T6) ────────────────────────────────────────
-	t6_0 := NewBackpropTransition(0, 0.001, 5, 3)
-	t6_1 := NewBackpropTransition(1, 0.001, 5, 3)
+	pGradIngress := make(chan GradientToken, 20)
+	pGradRequests := make(chan GradientRequest, 20)
+	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
 
-	// ─── START ALL WORKERS ────────────────────────────────────────────────
+	t4_00 := NewLayer1Transition(0, 0, gridSize, order)
+	t4_01 := NewLayer1Transition(0, 1, gridSize, order)
+	t4_10 := NewLayer1Transition(1, 0, gridSize, order)
+	t4_11 := NewLayer1Transition(1, 1, gridSize, order)
+
+	t5_00 := NewLayer2Transition(0, gridSize, order)
+	t5_10 := NewLayer2Transition(1, gridSize, order)
+
+	t7_20 := NewLayer2BackpropTransition(0, learningRate, gridSize, order)
+	t7_21 := NewLayer2BackpropTransition(1, learningRate, gridSize, order)
+
+	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, gridSize, order)
+	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, gridSize, order)
+	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, gridSize, order)
+	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, gridSize, order)
+
 	var wg sync.WaitGroup
-
+	wg.Add(2)
 	wg.Add(4)
+	wg.Add(2)
+	wg.Add(1)
+	wg.Add(2)
+	wg.Add(4)
+
 	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
 	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
-	go t4_0.Run(s3_0_Requests, pw0Reads, p4Ingress, totalRows, &wg)
-	go t4_1.Run(s3_1_Requests, pw1Reads, p4Ingress, totalRows, &wg)
 
-	wg.Add(1)
+	go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, totalRows, &wg)
+	go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, totalRows, &wg)
+	go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, totalRows, &wg)
+	go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, totalRows, &wg)
+
+	go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
+	go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
+
 	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
 
-	wg.Add(2)
-	go t6_0.Run(pLossRequests, s10Requests, pw0Reads, pw0Updates, totalRows, &wg)
-	go t6_1.Run(pLossRequests, s10Requests, pw1Reads, pw1Updates, totalRows, &wg)
+	go t7_20.Run(pLossRequests, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
+	go t7_21.Run(pLossRequests, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
 
-	// Wait for all workers to complete this cycle.
+	go t7_00.Run(pGradRequests, s10Requests, pw00Reads, pw00Updates, totalRows, &wg)
+	go t7_01.Run(pGradRequests, s10Requests, pw01Reads, pw01Updates, totalRows, &wg)
+	go t7_10.Run(pGradRequests, s10Requests, pw10Reads, pw10Updates, totalRows, &wg)
+	go t7_11.Run(pGradRequests, s10Requests, pw11Reads, pw11Updates, totalRows, &wg)
+
 	wg.Wait()
 
-	// ─── CLEANUP PER-CYCLE CHANNELS ───────────────────────────────────────
 	close(s2Ingress)
 	close(s3_0_Ingress)
 	close(s3_1_Ingress)
 	close(s10Ingress)
+	close(pH0Ingress)
+	close(pH1Ingress)
+	close(pH0VaultIngress)
+	close(pH1VaultIngress)
 	close(p4Ingress)
 	close(pLossIngress)
+	close(pGradIngress)
 	time.Sleep(50 * time.Millisecond)
 
 	return nil
+}
+
+func readWeightSnapshot(reads chan<- WeightReadRequest) *SplineWeights {
+	inbox := make(chan *SplineWeights, 1)
+	reads <- WeightReadRequest{ReplyTo: inbox}
+	return <-inbox
 }
 
 // csvRow holds one parsed row from the dataset.
@@ -348,17 +438,24 @@ func loadCSVRows(filename string) ([]csvRow, error) {
 	return rows, nil
 }
 
-// computeMSE evaluates the KAN on every row and returns the mean squared error.
-// Works for any number of rows and any weight snapshot.
-func computeMSE(rows []csvRow, w0, w1 *SplineWeights) float64 {
+// computeMSE evaluates the fixed 2-2-1 two-layer KAN:
+// h0 = phi_00(x0) + phi_10(x1)
+// h1 = phi_01(x0) + phi_11(x1)
+// out = phi_20(h0) + phi_21(h1)
+func computeMSE(rows []csvRow, w00, w01, w10, w11, w20, w21 *SplineWeights) float64 {
 	if len(rows) == 0 {
 		return 0
 	}
 	sum := 0.0
 	for _, row := range rows {
-		phi0 := EvaluateSpline(row.X[0], w0.Weights, w0.Grid, w0.Order)
-		phi1 := EvaluateSpline(row.X[1], w1.Weights, w1.Grid, w1.Order)
-		pred := phi0 + phi1
+		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
+			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
+		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
+			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
+
+		pred := EvaluateSpline(h0, w20.Weights, w20.Grid, w20.Order) +
+			EvaluateSpline(h1, w21.Weights, w21.Grid, w21.Order)
+
 		diff := row.Y - pred
 		sum += diff * diff
 	}
@@ -390,6 +487,3 @@ func countCSVRows(filename string) (int, error) {
 }
 
 // abs returns the absolute value of x.
-func abs(x float64) float64 {
-	return math.Abs(x)
-}

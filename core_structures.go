@@ -115,3 +115,21 @@ type ErrorRequest struct {
 	PeekOnly bool
 	ReplyTo  chan *ErrorToken
 }
+
+// GradientToken carries the upstream gradient ∂L/∂h from layer 2 backprop
+// to layer 1 backprop. One token per hidden node per training sample.
+// T7_20 and T7_21 produce these. T7_00, T7_01, T7_10, T7_11 consume them.
+type GradientToken struct {
+	TraceID      uint64
+	HiddenIndex  int     // which hidden node this gradient belongs to (0 or 1)
+	UpstreamGrad float64 // ∂L/∂h — the gradient flowing back from layer 2
+}
+
+// GradientRequest is how layer-1 T7 workers query P_Grad.
+// Uses the same two-phase peek/consume pattern as all other places.
+type GradientRequest struct {
+	TraceID     uint64
+	HiddenIndex int
+	PeekOnly    bool
+	ReplyTo     chan *GradientToken
+}
