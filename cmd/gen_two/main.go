@@ -51,7 +51,8 @@ func main() {
 		x2 := rng.Float64()
 
 		noise := gaussianBoxMuller(rng) * twoNoiseStd
-		y := math.Sin(math.Pi*x1) + math.Cos(math.Pi*x2) + noise
+		//y := math.Sin(math.Pi*x1) + math.Cos(math.Pi*x2) + noise
+		y := math.Sin(math.Pi*(x1+x2)) + noise
 
 		samples[i] = sample{x1, x2, y}
 

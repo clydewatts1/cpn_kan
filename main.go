@@ -15,7 +15,7 @@ import (
 const (
 	gridSize       = 5
 	order          = 3
-	learningRate   = 0.0005
+	learningRate   = 0.0003
 	maxCycles      = 100
 	minCycles      = 5
 	convergenceEps = 0.01
