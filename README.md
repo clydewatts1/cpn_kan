@@ -2,7 +2,9 @@
 
 A **Kolmogorov-Arnold Network (KAN)** implemented as a live **Colored Petri Net (CPN)** using the Actor Model in Go — standard library only, no external dependencies.
 
-> **Status:** v0.4 — single-layer KAN fully working, trains to convergence, validated on 500-sample dataset. Two-layer extension in progress.
+> **Status:** v0.5 — two-layer KAN (2-2-1 architecture) working.
+> Trains to convergence on compositional functions.
+> Validated on 500-sample dataset.
 
 ---
 
@@ -30,20 +32,47 @@ KANs were introduced by Liu et al. (2024) as an alternative to Multi-Layer Perce
 
 ---
 
-## Results (v0.4)
+## Results
 
-Training on `f(x₁, x₂) = sin(πx₁) + cos(πx₂)`, 400 training / 100 test samples, normalised to [0,1]:
+### Single-Layer KAN (v0.4)
+Function: f(x₁, x₂) = sin(πx₁) + cos(πx₂)  — additive, suits single layer
+Dataset:  400 train / 100 test samples, Y normalised to [0,1]
 
-```
 Cycle 0 (initial):   MSE 0.799756
-Cycle 1:             MSE 0.502818  (37.13% improvement)
-...
-Converged at cycle 52
+Converged at cycle:  52
 Final train MSE:     0.007462
 Final test  MSE:     0.007864
 Generalisation gap:  5.39%
-Total reduction:     99.47%
-```
+Total MSE reduction: 99.47%
+
+### Two-Layer KAN (v0.5)  — 2-2-1 architecture
+Function: f(x₁, x₂) = sin(π(x₁ + x₂))  — compositional, requires two layers
+Dataset:  400 train / 100 test samples, Y normalised to [0,1]
+Hyperparameters: gridSize=5, order=3, learningRate=0.0003
+
+Cycle 0 (initial):   MSE ~0.768
+Converged at cycle:  58
+Final train MSE:     0.032869
+Final test  MSE:     0.032812
+Generalisation gap:  -0.17%
+
+The negative generalisation gap means test MSE is marginally lower than train MSE —
+the model has learned the underlying function, not the training data.
+
+## Architecture Selection Guide
+
+The correct architecture depends on the structure of the function being learned:
+
+| Function type | Example | Recommended architecture |
+|---|---|---|
+| Additive | sin(πx₁) + cos(πx₂) | Single layer — decomposes into independent univariate functions |
+| Compositional | sin(π(x₁ + x₂)) | Two layers — hidden layer learns the composition first |
+| Unknown | Real-world data | Try single layer first; add layers only if generalisation gap stays high |
+
+A key property of this architecture: using a more complex model than the function
+requires produces a *worse* result, not just a marginal one. The two-layer network
+achieved a 17% generalisation gap on the additive function vs 5.39% for single layer.
+This is the architecture correctly signalling that it has more capacity than needed.
 
 ---
 
@@ -95,6 +124,27 @@ Both strokes run **concurrently**. T5 pushes an error token to P_Loss as soon as
 | `T5_SumTransition.go` | Transition | Sums phi values → prediction, computes error, pushes to P_Loss |
 | `T6_BackpropTransition.go` | Transition | Computes gradient via Cox-de Boor, updates P_W |
 | `core_structures.go` | Types | All token types: RawData, Envelope, ErrorToken, SplineWeights etc. |
+
+### Two-Layer Architecture (2-2-1)
+
+Layer 1: 2 inputs → 2 hidden nodes (4 spline edges: X[0]→h0, X[0]→h1, X[1]→h0, X[1]→h1)
+Layer 2: 2 hidden nodes → 1 output (2 spline edges: h0→out, h1→out)
+Total learnable parameters: 6 edges × 8 weights = 48
+
+New places (Phase 3):
+       P_H_HiddenPlace     — fan-in sync for hidden nodes (same pattern as P4)
+       P_H_VaultPlace      — stores hidden activations for layer-2 backprop
+       P_Grad_GradientPlace — holds upstream gradients ∂L/∂h between layer 2 and layer 1 backprop
+
+New transitions (Phase 3):
+       T4_Layer1Transition      — layer-1 spline worker, reads from S3, writes to P_H
+       T5_Layer2Transition      — layer-2 spline worker, reads from P_H, writes to P4 and P_H_Vault
+       T7_Layer2BackpropTransition — computes gradient, updates layer-2 weights, emits GradientToken
+       T7_Layer1BackpropTransition — consumes GradientToken, updates layer-1 weights via chain rule
+
+Key new token type:
+       GradientToken{TraceID, HiddenIndex, UpstreamGrad float64}
+       — carries ∂L/∂h from layer-2 backprop to layer-1 backprop, implementing the chain rule in the CPN model
 
 ### Token Flow
 
@@ -189,6 +239,9 @@ All existing weights are untouched. This makes the engine structurally immune to
 ├── P1_RawDataPlace.go
 ├── P2_SmartPlace.go
 ├── P4_AggregationPlace.go
+├── P_H_HiddenPlace.go
+├── P_H_VaultPlace.go
+├── P_Grad_GradientPlace.go
 ├── P_Loss_LossPlace.go
 ├── P_W_SplineWeightPlace.go
 ├── S3_SmartPlace.go
@@ -197,8 +250,12 @@ All existing weights are untouched. This makes the engine structurally immune to
 ├── T2_StamperTransition.go
 ├── T3_SplitterTransition.go
 ├── T4_BSplineTransition.go
+├── T4_Layer1Transition.go
 ├── T5_SumTransition.go
+├── T5_Layer2Transition.go
 ├── T6_BackpropTransition.go
+├── T7_Layer2BackpropTransition.go
+├── T7_Layer1BackpropTransition.go
 │
 ├── docs/
 │   ├── KAN-CPN Architecture Document.md
@@ -221,9 +278,9 @@ This project follows the **"antigravity" methodology** — build low and slow, p
 
 Each phase is independently runnable and verifiable before the next begins:
 
-- **Phase 1** ✅ — Ingestion pipeline (T1 → P1 → T2 → P2 → T3 → S3 → S10)
-- **Phase 2** ✅ — Forward pass + backward pass, single layer, convergence detection, train/test split
-- **Phase 3** 🔄 — Two-layer KAN (2-2-1 architecture), cross-layer gradient propagation
+- **Phase 1** ✅ — Ingestion pipeline
+- **Phase 2** ✅ — Forward + backward pass, single layer, convergence detection, train/test split
+- **Phase 3** ✅ — Two-layer KAN (2-2-1), cross-layer gradient propagation, -0.17% generalisation gap
 - **Phase 4** — Grid extension (progressive spline refinement)
 - **Phase 5** — Symbolic regression (identify mathematical form of learned functions)
 
