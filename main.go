@@ -93,7 +93,50 @@ const (
 	// Increase convergenceEps (e.g. 0.02) to stop earlier with a less precise model.
 	// Decrease convergenceEps (e.g. 0.005) to keep training longer for more precision.
 	convergenceEps = 0.01
+
+	// Phase 4: grid extension
+	// When the engine converges on a coarse grid, instead of shutting down,
+	// it automatically refines the spline grid to a finer resolution and continues
+	// training from where it left off. Grid extension doubles gridSize each time:
+	// gridSize=5 → 10 → 20 → stop (maxGridSize=20)
+	//
+	// The mechanism: when convergence is detected and currentGridSize < maxGridSize,
+	// the engine triggers GridExtendRequest to all 6 P_W places. Each P_W fits
+	// new weights to the old spline curve via point interpolation, preserving
+	// the learned shape while giving the finer grid room to add detail.
+	maxGridSize = 20
 )
+
+// extendAllWeights sends a GridExtendRequest to all 6 P_W places,
+// waits for each to confirm the extension, and returns the new grid size
+// and the updated weights. Called when convergence is detected and
+// currentGridSize < maxGridSize.
+//
+// This function orchestrates a synchronized grid extension across all edges.
+// Each P_W fits its new weights to the old curve via point interpolation,
+// preserving the learned function shape while giving the finer grid room to add detail.
+func extendAllWeights(
+	currentGridSize int,
+	extends [6]chan GridExtendRequest,
+) (newGridSize int, newWeights [6]SplineWeights) {
+	// Double the grid size for the next phase of training.
+	newGridSize = currentGridSize * 2
+
+	// Create a shared reply channel to collect responses from all 6 P_W places.
+	replyTo := make(chan SplineWeights, 1)
+
+	// Send grid extension request to all 6 edges and collect the fitted weights.
+	for i, ext := range extends {
+		ext <- GridExtendRequest{NewGridSize: newGridSize, ReplyTo: replyTo}
+		newWeights[i] = <-replyTo
+	}
+
+	fmt.Printf("\n[Grid Extension] %d → %d intervals. Basis weights: %d → %d per edge.\n",
+		currentGridSize, newGridSize,
+		currentGridSize+order, newGridSize+order)
+
+	return
+}
 
 func main() {
 	fmt.Println("=== Booting Two-Layer KAN CPN Engine (2-2-1) ===")
@@ -102,6 +145,10 @@ func main() {
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
 	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
 	flag.Parse()
+
+	// Current grid size (starts at initial value, may increase during Phase 4).
+	// We use a variable instead of a constant so we can modify it during grid extension.
+	currentGridSize := gridSize
 
 	dataFilename := *dataFlag
 	if *shortDFlag != "" {
@@ -144,15 +191,19 @@ func main() {
 
 	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
-	initialW00 := NewSplineWeights(gridSize, order)
-	initialW01 := NewSplineWeights(gridSize, order)
-	initialW10 := NewSplineWeights(gridSize, order)
-	initialW11 := NewSplineWeights(gridSize, order)
-	initialW20 := NewSplineWeights(gridSize, order)
-	initialW21 := NewSplineWeights(gridSize, order)
+	initialW00 := NewSplineWeights(currentGridSize, order)
+	initialW01 := NewSplineWeights(currentGridSize, order)
+	initialW10 := NewSplineWeights(currentGridSize, order)
+	initialW11 := NewSplineWeights(currentGridSize, order)
+	initialW20 := NewSplineWeights(currentGridSize, order)
+	initialW21 := NewSplineWeights(currentGridSize, order)
 
 	trainMSEHistory := make([]float64, maxCycles+1)
 	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
+
+	// Track which grid size was active at each cycle for clear logging.
+	gridSizeHistory := make([]int, maxCycles+1)
+	gridSizeHistory[0] = currentGridSize
 
 	var testMSEHistory []float64
 	if testRows != nil {
@@ -162,32 +213,38 @@ func main() {
 
 	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
 	if testRows != nil {
-		fmt.Printf("[Cycle 0] Train MSE: %.6f  Test MSE: %.6f (baseline)\n", trainMSEHistory[0], testMSEHistory[0])
+		fmt.Printf("[Cycle 0 | grid=%d] Train MSE: %.6f  Test MSE: %.6f (baseline)\n", currentGridSize, trainMSEHistory[0], testMSEHistory[0])
 	} else {
-		fmt.Printf("[Cycle 0] Initial MSE: %.6f (baseline)\n", trainMSEHistory[0])
+		fmt.Printf("[Cycle 0 | grid=%d] Initial MSE: %.6f (baseline)\n", currentGridSize, trainMSEHistory[0])
 	}
 
 	// Six persistent weight places, one per edge:
 	// w00 (x0->h0), w01 (x0->h1), w10 (x1->h0), w11 (x1->h1), w20 (h0->out), w21 (h1->out)
 	pw00Reads := make(chan WeightReadRequest, 20)
 	pw00Updates := make(chan WeightUpdateRequest, 20)
+	pw00Extends := make(chan GridExtendRequest, 1)
 	pw01Reads := make(chan WeightReadRequest, 20)
 	pw01Updates := make(chan WeightUpdateRequest, 20)
+	pw01Extends := make(chan GridExtendRequest, 1)
 	pw10Reads := make(chan WeightReadRequest, 20)
 	pw10Updates := make(chan WeightUpdateRequest, 20)
+	pw10Extends := make(chan GridExtendRequest, 1)
 	pw11Reads := make(chan WeightReadRequest, 20)
 	pw11Updates := make(chan WeightUpdateRequest, 20)
+	pw11Extends := make(chan GridExtendRequest, 1)
 	pw20Reads := make(chan WeightReadRequest, 20)
 	pw20Updates := make(chan WeightUpdateRequest, 20)
+	pw20Extends := make(chan GridExtendRequest, 1)
 	pw21Reads := make(chan WeightReadRequest, 20)
 	pw21Updates := make(chan WeightUpdateRequest, 20)
+	pw21Extends := make(chan GridExtendRequest, 1)
 
-	go P_W_SplineWeightPlace(0, NewSplineWeights(gridSize, order), pw00Reads, pw00Updates)
-	go P_W_SplineWeightPlace(1, NewSplineWeights(gridSize, order), pw01Reads, pw01Updates)
-	go P_W_SplineWeightPlace(2, NewSplineWeights(gridSize, order), pw10Reads, pw10Updates)
-	go P_W_SplineWeightPlace(3, NewSplineWeights(gridSize, order), pw11Reads, pw11Updates)
-	go P_W_SplineWeightPlace(4, NewSplineWeights(gridSize, order), pw20Reads, pw20Updates)
-	go P_W_SplineWeightPlace(5, NewSplineWeights(gridSize, order), pw21Reads, pw21Updates)
+	go P_W_SplineWeightPlace(0, NewSplineWeights(currentGridSize, order), pw00Reads, pw00Updates, pw00Extends)
+	go P_W_SplineWeightPlace(1, NewSplineWeights(currentGridSize, order), pw01Reads, pw01Updates, pw01Extends)
+	go P_W_SplineWeightPlace(2, NewSplineWeights(currentGridSize, order), pw10Reads, pw10Updates, pw10Extends)
+	go P_W_SplineWeightPlace(3, NewSplineWeights(currentGridSize, order), pw11Reads, pw11Updates, pw11Extends)
+	go P_W_SplineWeightPlace(4, NewSplineWeights(currentGridSize, order), pw20Reads, pw20Updates, pw20Extends)
+	go P_W_SplineWeightPlace(5, NewSplineWeights(currentGridSize, order), pw21Reads, pw21Updates, pw21Extends)
 
 	actualCycles := 0
 	for cycle := 1; cycle <= maxCycles; cycle++ {
@@ -223,6 +280,7 @@ func main() {
 
 		trainMSE := computeMSE(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 		trainMSEHistory[cycle] = trainMSE
+		gridSizeHistory[cycle] = currentGridSize
 
 		var testMSE float64
 		if testRows != nil {
@@ -246,18 +304,31 @@ func main() {
 		}
 
 		if testRows != nil {
-			fmt.Printf("[Cycle %d/%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-				cycle, maxCycles, trainMSE, testMSE, arrow, math.Abs(reduction))
+			fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+				cycle, maxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
 		} else {
-			fmt.Printf("[Cycle %d/%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-				cycle, maxCycles, trainMSE, arrow, math.Abs(reduction))
+			fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+				cycle, maxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
 		}
 
 		if cycle >= minCycles && prevMSE > 0 {
 			improvement := (prevMSE - trainMSE) / prevMSE
 			if improvement < convergenceEps {
-				fmt.Printf("\n[Converged at cycle %d] Improvement %.6f fell below threshold %.6f\n",
-					cycle, improvement, convergenceEps)
+				// Three-way branch: grid extend, continue training, or final convergence
+				if currentGridSize < maxGridSize {
+					// Grid extension: extend to finer resolution and continue training
+					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
+						cycle, currentGridSize)
+					currentGridSize, _ = extendAllWeights(currentGridSize, [6]chan GridExtendRequest{
+						pw00Extends, pw01Extends, pw10Extends, pw11Extends, pw20Extends, pw21Extends,
+					})
+					// Reset convergence tracking: measure improvement from this new baseline
+					prevMSE = trainMSE
+					continue
+				}
+				// Final convergence: grid is at maximum resolution
+				fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
+					cycle, currentGridSize)
 				break
 			}
 		}
@@ -270,15 +341,15 @@ func main() {
 
 	fmt.Println("\n--- Final MSE History ---")
 	if testRows != nil {
-		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f\n", trainMSEHistory[0], testMSEHistory[0])
+		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
 		for cycle := 1; cycle <= actualCycles; cycle++ {
 			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle])
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
 				continue
 			}
 			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement)\n",
-				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction)
+			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
+				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
 		}
 
 		finalTrain := trainMSEHistory[actualCycles]
@@ -289,31 +360,38 @@ func main() {
 		}
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
 		fmt.Printf("Final test  MSE: %.6f\n", finalTest)
+		fmt.Printf("Final gridSize: %d\n", gridSizeHistory[actualCycles])
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
-		fmt.Printf("Cycle 0 (initial):   %.6f\n", trainMSEHistory[0])
+		fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
 		for cycle := 1; cycle <= actualCycles; cycle++ {
 			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             %.6f\n", cycle, trainMSEHistory[cycle])
+				fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
 				continue
 			}
 			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement)\n", cycle, trainMSEHistory[cycle], reduction)
+			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
 		}
 	}
 
 	close(pw00Reads)
 	close(pw00Updates)
+	close(pw00Extends)
 	close(pw01Reads)
 	close(pw01Updates)
+	close(pw01Extends)
 	close(pw10Reads)
 	close(pw10Updates)
+	close(pw10Extends)
 	close(pw11Reads)
 	close(pw11Updates)
+	close(pw11Extends)
 	close(pw20Reads)
 	close(pw20Updates)
+	close(pw20Extends)
 	close(pw21Reads)
 	close(pw21Updates)
+	close(pw21Extends)
 
 	fmt.Println("\n=== Engine Shutdown Cleanly ===")
 }

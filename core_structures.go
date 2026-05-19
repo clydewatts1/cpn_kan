@@ -133,3 +133,19 @@ type GradientRequest struct {
 	PeekOnly    bool
 	ReplyTo     chan *GradientToken
 }
+
+// ---------------------------------------------------------
+// PHASE 4: GRID EXTENSION
+// ---------------------------------------------------------
+
+// GridExtendRequest tells P_W to replace its internal weights with a new
+// finer-grid SplineWeights. Sent by main.go after convergence is detected.
+// P_W fits the new weights to the old curve before acknowledging.
+type GridExtendRequest struct {
+	// NewGridSize is the refined grid size (typically 2x the current size).
+	NewGridSize int
+
+	// ReplyTo is where P_W will send the new SplineWeights after fitting.
+	// The caller can then use the new weights for subsequent calculations.
+	ReplyTo chan SplineWeights
+}
