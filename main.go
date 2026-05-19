@@ -13,11 +13,85 @@ import (
 )
 
 const (
-	gridSize       = 5
-	order          = 3
-	learningRate   = 0.0005
-	maxCycles      = 100
-	minCycles      = 5
+	// gridSize controls how many intervals the [0,1] input domain is divided into
+	// for each B-spline activation function.
+	//
+	// Think of it like a ruler with gridSize equal segments. Each segment gets its
+	// own polynomial piece. More segments = more detail the spline can represent,
+	// but also more risk of overfitting to noise in the training data.
+	//
+	// gridSize=5 means the ruler has 5 segments: [0,0.2], [0.2,0.4] ... [0.8,1.0]
+	// This gives 8 learnable weights per edge (gridSize + order = 5 + 3 = 8).
+	//
+	// Increase gridSize if the network cannot capture sharp curves in the data.
+	// Decrease gridSize if the generalisation gap (train vs test MSE) is too large.
+	gridSize = 5
+
+	// order is the polynomial degree of each spline piece.
+	// Order 3 = cubic splines — the standard for KANs and the KAN paper default.
+	//
+	// A cubic polynomial (ax³ + bx² + cx + d) can represent smooth curves
+	// including the sinusoidal shapes we are learning here. Lower order means
+	// simpler shapes (order 1 = straight lines). Higher order can represent
+	// more complex curves but is rarely needed in practice.
+	//
+	// Leave this at 3 unless you have a specific reason to change it.
+	order = 3
+
+	// learningRate controls how large each weight update step is during training.
+	//
+	// After the network makes a prediction and computes an error, it nudges each
+	// weight slightly in the direction that reduces that error. learningRate is
+	// the size of that nudge.
+	//
+	// Too high (e.g. 0.01):  weights overshoot the optimal value, MSE explodes
+	// Too low  (e.g. 0.00001): weights move so slowly the model never converges
+	// Just right (0.0003):   steady improvement each cycle, clean convergence
+	//
+	// The right value scales roughly with 1/n_samples. With 400 training samples
+	// and 6 edges each doing 400 sequential updates per cycle, 0.0003 gives
+	// stable learning without oscillation.
+	//
+	// If MSE increases between cycles — lower this value.
+	// If the model hits maxCycles without converging — raise this value slightly.
+	learningRate = 0.0003
+
+	// maxCycles is the hard upper limit on training cycles.
+	// One cycle = one full pass of all 400 training samples through the forward
+	// pass and backward pass. This is the safety net that prevents the engine
+	// from running forever if convergence is never reached.
+	//
+	// 100 cycles is generous for this dataset — in practice the engine converges
+	// around cycle 40-60 depending on the function being learned.
+	maxCycles = 100
+
+	// minCycles forces the engine to complete at least this many cycles before
+	// checking whether the model has converged.
+	//
+	// Why is this needed? In the first few cycles, improvement is steep and
+	// somewhat noisy. Without a minimum, the convergence check might trigger
+	// early on a cycle where improvement happened to be just below the threshold,
+	// stopping training prematurely before the weights have settled.
+	//
+	// 5 cycles is enough to get past the steep early phase of learning while
+	// not wasting time if the model genuinely converges quickly.
+	minCycles = 5
+
+	// convergenceEps is the threshold that defines "good enough" improvement.
+	// Training stops when the per-cycle MSE improvement drops below this value.
+	//
+	// The check is: (prevMSE - currentMSE) / prevMSE < convergenceEps
+	//
+	// 0.01 means stop when improvement drops below 1% per cycle.
+	//
+	// Example: if MSE was 0.065 last cycle and is 0.064 this cycle:
+	//   improvement = (0.065 - 0.064) / 0.065 = 0.0154 = 1.54%  → keep going
+	//
+	// Example: if MSE was 0.033 last cycle and is 0.0329 this cycle:
+	//   improvement = (0.033 - 0.0329) / 0.033 = 0.003 = 0.3%   → stop
+	//
+	// Increase convergenceEps (e.g. 0.02) to stop earlier with a less precise model.
+	// Decrease convergenceEps (e.g. 0.005) to keep training longer for more precision.
 	convergenceEps = 0.01
 )
 
