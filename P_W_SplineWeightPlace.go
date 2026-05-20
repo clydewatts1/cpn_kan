@@ -83,6 +83,9 @@ func P_W_SplineWeightPlace(
 			oldNumBasis := len(current.Weights)
 			newNumBasis := len(newWeights.Weights)
 
+			fmt.Printf("[P_W%d: EXTEND DEBUG] NewGridSize=%d, oldNumBasis=%d, newNumBasis=%d, newWeights.Grid len=%d, newWeights.Weights len=%d\n",
+				featureID, req.NewGridSize, oldNumBasis, newNumBasis, len(newWeights.Grid), len(newWeights.Weights))
+
 			// Point interpolation: sample the old spline at newNumBasis evenly spaced points.
 			// For each new basis function i, evaluate the old spline at x_i = i / (newNumBasis - 1)
 			// and set the new weight to that value.
@@ -105,10 +108,16 @@ func P_W_SplineWeightPlace(
 				newWeights.Weights[i] = oldValue
 			}
 
+			fmt.Printf("[P_W%d: INTERPOLATE DEBUG] After interpolation, newWeights.Weights len=%d, first few values: %v\n",
+				featureID, len(newWeights.Weights), newWeights.Weights[:min(3, len(newWeights.Weights))])
+
 			// Replace current with the new finer-grid weights.
 			oldGridSize := current.Grid[len(current.Grid)-1] * float64(len(current.Grid)-1)
 			newGridSize := newWeights.Grid[len(newWeights.Grid)-1] * float64(len(newWeights.Grid)-1)
 			current = newWeights
+
+			fmt.Printf("[P_W%d: CURRENT UPDATE DEBUG] Current now has Grid len=%d, Weights len=%d\n",
+				featureID, len(current.Grid), len(current.Weights))
 
 			fmt.Printf("[P_W%d] Grid extended: %.0f → %.0f intervals, %d → %d basis weights\n",
 				featureID, oldGridSize, newGridSize, oldNumBasis, newNumBasis)

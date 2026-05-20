@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -247,10 +249,12 @@ func main() {
 	go P_W_SplineWeightPlace(5, NewSplineWeights(currentGridSize, order), pw21Reads, pw21Updates, pw21Extends)
 
 	actualCycles := 0
+	converged := false
 	for cycle := 1; cycle <= maxCycles; cycle++ {
 		err := runTrainingCycle(
 			cycle,
 			maxCycles,
+			currentGridSize,
 			dataFilename,
 			totalRows,
 			pw00Reads,
@@ -329,6 +333,7 @@ func main() {
 				// Final convergence: grid is at maximum resolution
 				fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
 					cycle, currentGridSize)
+				converged = true
 				break
 			}
 		}
@@ -337,6 +342,13 @@ func main() {
 			fmt.Printf("\n[Max cycles reached] Stopped at cycle %d\n", maxCycles)
 			break
 		}
+	}
+
+	finalTrain := trainMSEHistory[actualCycles]
+	finalGrid := gridSizeHistory[actualCycles]
+	finalTest := 0.0
+	if testRows != nil {
+		finalTest = testMSEHistory[actualCycles]
 	}
 
 	fmt.Println("\n--- Final MSE History ---")
@@ -352,15 +364,13 @@ func main() {
 				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
 		}
 
-		finalTrain := trainMSEHistory[actualCycles]
-		finalTest := testMSEHistory[actualCycles]
 		gap := 0.0
 		if finalTrain > 0 {
 			gap = (finalTest - finalTrain) / finalTrain * 100
 		}
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
 		fmt.Printf("Final test  MSE: %.6f\n", finalTest)
-		fmt.Printf("Final gridSize: %d\n", gridSizeHistory[actualCycles])
+		fmt.Printf("Final gridSize: %d\n", finalGrid)
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
 		fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
@@ -372,7 +382,33 @@ func main() {
 			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
 			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
 		}
+
+		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
+		fmt.Printf("Final gridSize: %d\n", finalGrid)
 	}
+
+	// Pass weight read channels to writeResultsOutputs.
+	// Fresh weights will be read from P_W goroutines at export time,
+	// ensuring we capture the current state after final grid extension.
+	writeResultsOutputs(
+		dataFilename,
+		*testFlag,
+		totalRows,
+		gridSize,
+		finalGrid,
+		actualCycles,
+		converged,
+		trainMSEHistory,
+		testMSEHistory,
+		gridSizeHistory,
+		testRows != nil,
+		pw00Reads,
+		pw01Reads,
+		pw10Reads,
+		pw11Reads,
+		pw20Reads,
+		pw21Reads,
+	)
 
 	close(pw00Reads)
 	close(pw00Updates)
@@ -398,6 +434,7 @@ func main() {
 
 func runTrainingCycle(
 	cycle, numCycles int,
+	currentGridSize int,
 	dataFilename string,
 	totalRows int,
 	pw00Reads chan WeightReadRequest,
@@ -472,21 +509,21 @@ func runTrainingCycle(
 	pGradRequests := make(chan GradientRequest, 20)
 	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
 
-	t4_00 := NewLayer1Transition(0, 0, gridSize, order)
-	t4_01 := NewLayer1Transition(0, 1, gridSize, order)
-	t4_10 := NewLayer1Transition(1, 0, gridSize, order)
-	t4_11 := NewLayer1Transition(1, 1, gridSize, order)
+	t4_00 := NewLayer1Transition(0, 0, currentGridSize, order)
+	t4_01 := NewLayer1Transition(0, 1, currentGridSize, order)
+	t4_10 := NewLayer1Transition(1, 0, currentGridSize, order)
+	t4_11 := NewLayer1Transition(1, 1, currentGridSize, order)
 
-	t5_00 := NewLayer2Transition(0, gridSize, order)
-	t5_10 := NewLayer2Transition(1, gridSize, order)
+	t5_00 := NewLayer2Transition(0, currentGridSize, order)
+	t5_10 := NewLayer2Transition(1, currentGridSize, order)
 
-	t7_20 := NewLayer2BackpropTransition(0, learningRate, gridSize, order)
-	t7_21 := NewLayer2BackpropTransition(1, learningRate, gridSize, order)
+	t7_20 := NewLayer2BackpropTransition(0, learningRate, currentGridSize, order)
+	t7_21 := NewLayer2BackpropTransition(1, learningRate, currentGridSize, order)
 
-	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, gridSize, order)
-	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, gridSize, order)
-	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, gridSize, order)
-	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, gridSize, order)
+	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, currentGridSize, order)
+	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, currentGridSize, order)
+	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, currentGridSize, order)
+	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, currentGridSize, order)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -539,6 +576,176 @@ func readWeightSnapshot(reads chan<- WeightReadRequest) *SplineWeights {
 	inbox := make(chan *SplineWeights, 1)
 	reads <- WeightReadRequest{ReplyTo: inbox}
 	return <-inbox
+}
+
+type edgeWeightsExport struct {
+	Grid    []float64 `json:"grid"`
+	Weights []float64 `json:"weights"`
+}
+
+type finalWeightsExport struct {
+	GridSize int                          `json:"grid_size"`
+	Order    int                          `json:"order"`
+	Edges    map[string]edgeWeightsExport `json:"edges"`
+}
+
+type trainingConfigExport struct {
+	Dataset         string  `json:"dataset"`
+	TestDataset     string  `json:"test_dataset"`
+	TotalRows       int     `json:"total_rows"`
+	InitialGridSize int     `json:"initial_grid_size"`
+	FinalGridSize   int     `json:"final_grid_size"`
+	Order           int     `json:"order"`
+	LearningRate    float64 `json:"learning_rate"`
+	MaxCycles       int     `json:"max_cycles"`
+	MinCycles       int     `json:"min_cycles"`
+	ConvergenceEps  float64 `json:"convergence_eps"`
+	MaxGridSize     int     `json:"max_grid_size"`
+	TotalCycles     int     `json:"total_cycles"`
+	Converged       bool    `json:"converged"`
+}
+
+func writeResultsOutputs(
+	dataset string,
+	testDataset string,
+	totalRows int,
+	initialGridSize int,
+	finalGridSize int,
+	actualCycles int,
+	converged bool,
+	trainMSEHistory []float64,
+	testMSEHistory []float64,
+	gridSizeHistory []int,
+	hasTest bool,
+	pw00Reads chan WeightReadRequest,
+	pw01Reads chan WeightReadRequest,
+	pw10Reads chan WeightReadRequest,
+	pw11Reads chan WeightReadRequest,
+	pw20Reads chan WeightReadRequest,
+	pw21Reads chan WeightReadRequest,
+) {
+	resultsDir := "results"
+	if err := os.MkdirAll(resultsDir, 0755); err != nil {
+		fmt.Printf("[Warning] could not create results directory: %v\n", err)
+		return
+	}
+
+	mseCSVPath := filepath.Join(resultsDir, "mse_history.csv")
+	if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, actualCycles, hasTest); err != nil {
+		fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
+	}
+
+	finalWeightsPath := filepath.Join(resultsDir, "final_weights.json")
+	if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, order, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads); err != nil {
+		fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+	}
+
+	trainingConfigPath := filepath.Join(resultsDir, "training_config.json")
+	config := trainingConfigExport{
+		Dataset:         dataset,
+		TestDataset:     testDataset,
+		TotalRows:       totalRows,
+		InitialGridSize: initialGridSize,
+		FinalGridSize:   finalGridSize,
+		Order:           order,
+		LearningRate:    learningRate,
+		MaxCycles:       maxCycles,
+		MinCycles:       minCycles,
+		ConvergenceEps:  convergenceEps,
+		MaxGridSize:     maxGridSize,
+		TotalCycles:     actualCycles,
+		Converged:       converged,
+	}
+	if err := writeTrainingConfigJSON(trainingConfigPath, config); err != nil {
+		fmt.Printf("[Warning] could not write %s: %v\n", trainingConfigPath, err)
+	}
+}
+
+func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, actualCycles int, hasTest bool) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size"}); err != nil {
+		return err
+	}
+
+	for cycle := 0; cycle <= actualCycles; cycle++ {
+		testMSE := ""
+		if hasTest {
+			testMSE = fmt.Sprintf("%.6f", testMSEHistory[cycle])
+		}
+		row := []string{
+			strconv.Itoa(cycle),
+			fmt.Sprintf("%.6f", trainMSEHistory[cycle]),
+			testMSE,
+			strconv.Itoa(gridSizeHistory[cycle]),
+		}
+		if err := writer.Write(row); err != nil {
+			return err
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
+}
+
+func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads chan WeightReadRequest) error {
+	// Read fresh weight snapshots from all P_W goroutines at export time.
+	// The P_W goroutines are still running and contain the current post-extension state.
+	// This ensures we capture weights with finalGridSize + order basis values (23 for gridSize=20, order=3).
+	w00 := readWeightSnapshot(pw00Reads)
+	w01 := readWeightSnapshot(pw01Reads)
+	w10 := readWeightSnapshot(pw10Reads)
+	w11 := readWeightSnapshot(pw11Reads)
+	w20 := readWeightSnapshot(pw20Reads)
+	w21 := readWeightSnapshot(pw21Reads)
+
+	payload := finalWeightsExport{
+		GridSize: finalGrid,
+		Order:    splineOrder,
+		Edges: map[string]edgeWeightsExport{
+			"w00": {Grid: append([]float64{}, w00.Grid...), Weights: append([]float64{}, w00.Weights...)},
+			"w01": {Grid: append([]float64{}, w01.Grid...), Weights: append([]float64{}, w01.Weights...)},
+			"w10": {Grid: append([]float64{}, w10.Grid...), Weights: append([]float64{}, w10.Weights...)},
+			"w11": {Grid: append([]float64{}, w11.Grid...), Weights: append([]float64{}, w11.Weights...)},
+			"w20": {Grid: append([]float64{}, w20.Grid...), Weights: append([]float64{}, w20.Weights...)},
+			"w21": {Grid: append([]float64{}, w21.Grid...), Weights: append([]float64{}, w21.Weights...)},
+		},
+	}
+
+	fmt.Printf("[EXPORT DEBUG] About to export weights:\n")
+	fmt.Printf("  w00: grid len=%d, weights len=%d\n", len(w00.Grid), len(w00.Weights))
+	fmt.Printf("  w01: grid len=%d, weights len=%d\n", len(w01.Grid), len(w01.Weights))
+	fmt.Printf("  w10: grid len=%d, weights len=%d\n", len(w10.Grid), len(w10.Weights))
+	fmt.Printf("  w11: grid len=%d, weights len=%d\n", len(w11.Grid), len(w11.Weights))
+	fmt.Printf("  w20: grid len=%d, weights len=%d\n", len(w20.Grid), len(w20.Weights))
+	fmt.Printf("  w21: grid len=%d, weights len=%d\n", len(w21.Grid), len(w21.Weights))
+
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(payload)
+}
+
+func writeTrainingConfigJSON(path string, config trainingConfigExport) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(config)
 }
 
 // csvRow holds one parsed row from the dataset.

@@ -27,6 +27,13 @@ func NewLayer2BackpropTransition(hiddenIndex int, learningRate float64, gridSize
 	}
 }
 
+// UpdateGridSize updates the gridSize used for weight basis calculation after grid extension.
+// This ensures the transition generates weight updates with the correct number of basis functions.
+func (t *Layer2BackpropTransition) UpdateGridSize(newGridSize int) {
+	fmt.Printf("[T7_2%d: Layer2 Backprop] GridSize updated: %d → %d\n", t.hiddenIndex, t.gridSize, newGridSize)
+	t.gridSize = newGridSize
+}
+
 func (t *Layer2BackpropTransition) Run(
 	pLossRequests chan<- ErrorRequest,
 	phVaultRequests chan<- TokenRequest,

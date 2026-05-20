@@ -31,6 +31,13 @@ func NewLayer1Transition(featureIndex, hiddenIndex, gridSize, order int) *Layer1
 	}
 }
 
+// UpdateGridSize updates the gridSize used for weight basis calculation after grid extension.
+// This ensures the transition generates weight updates with the correct number of basis functions.
+func (t *Layer1Transition) UpdateGridSize(newGridSize int) {
+	fmt.Printf("[T4_%d%d: Layer1] GridSize updated: %d → %d\n", t.featureIndex, t.hiddenIndex, t.gridSize, newGridSize)
+	t.gridSize = newGridSize
+}
+
 func (t *Layer1Transition) Run(
 	s3Requests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,

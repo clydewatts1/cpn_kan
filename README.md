@@ -2,8 +2,8 @@
 
 A **Kolmogorov-Arnold Network (KAN)** implemented as a live **Colored Petri Net (CPN)** using the Actor Model in Go — standard library only, no external dependencies.
 
-> **Status:** v0.5 — two-layer KAN (2-2-1 architecture) working.
-> Trains to convergence on compositional functions.
+> **Status:** v0.6 — two-layer KAN (2-2-1) with automatic grid extension implemented.
+> Trains on coarse grid, refines to finer grids on convergence, and continues training.
 > Validated on 500-sample dataset.
 
 ---
@@ -58,6 +58,22 @@ Generalisation gap:  -0.17%
 
 The negative generalisation gap means test MSE is marginally lower than train MSE —
 the model has learned the underlying function, not the training data.
+
+### Two-Layer KAN + Grid Extension (v0.6)
+Function: f(x₁, x₂) = sin(π(x₁ + x₂))
+Dataset:  400 train / 100 test samples, Y normalised to [0,1]
+Grid schedule: 5 → 10 → 20 (automatic extension on convergence)
+Hyperparameters: order=3, learningRate=0.0003, convergenceEps=0.01, maxGridSize=20
+
+Observed run:
+- Converged on grid=5 at cycle 58, then auto-extended
+- Continued training on finer grids and stopped at cycle 81 on grid=20 (max)
+- Final train MSE: 0.053622
+- Final test MSE: 0.079286
+- Generalisation gap: 47.86%
+
+Note: with the current point-interpolation fitting during extension, training remains stable
+and continues after refinement, but final generalisation can degrade versus fixed-grid v0.5.
 
 ## Architecture Selection Guide
 
@@ -146,6 +162,10 @@ Key new token type:
        GradientToken{TraceID, HiddenIndex, UpstreamGrad float64}
        — carries ∂L/∂h from layer-2 backprop to layer-1 backprop, implementing the chain rule in the CPN model
 
+Phase 4 request type:
+       GridExtendRequest{NewGridSize, ReplyTo}
+       — sent by main.go to each P_W place to trigger in-place grid refinement
+
 ### Token Flow
 
 ```
@@ -204,10 +224,11 @@ Where `Bᵢ,ₖ(x)` is evaluated via Cox-de Boor recursion (implemented in `T4_B
 | `gridSize` | 5 | Spline intervals per edge |
 | `order` | 3 | Cubic B-splines |
 | `numBasis` | 8 | `gridSize + order` — weights per edge |
-| `learningRate` | 0.001 | Scales with `1/n_samples` for stability |
+| `learningRate` | 0.0003 | Scales with `1/n_samples` for stability |
 | `convergenceEps` | 0.01 | Stop when improvement < 1% per cycle |
 | `minCycles` | 5 | Always run at least this many cycles |
 | `maxCycles` | 100 | Hard cap |
+| `maxGridSize` | 20 | Phase 4 cap for automatic refinement (5 → 10 → 20) |
 
 ---
 
@@ -281,7 +302,7 @@ Each phase is independently runnable and verifiable before the next begins:
 - **Phase 1** ✅ — Ingestion pipeline
 - **Phase 2** ✅ — Forward + backward pass, single layer, convergence detection, train/test split
 - **Phase 3** ✅ — Two-layer KAN (2-2-1), cross-layer gradient propagation, -0.17% generalisation gap
-- **Phase 4** — Grid extension (progressive spline refinement)
+- **Phase 4** ✅ — Grid extension (progressive spline refinement with automatic 5 → 10 → 20 schedule)
 - **Phase 5** — Symbolic regression (identify mathematical form of learned functions)
 
 ---
