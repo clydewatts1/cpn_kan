@@ -1,0 +1,72 @@
+# KAN-CPN Network Configuration
+# ------------------------------------------------------------
+
+# Blueprint identity
+# name        : short identifier used as default output file prefix
+# description : human-readable explanation of what this config does
+# version     : increment when hyperparameters change to track experiment history
+blueprint:
+  name: kan_221_compositional
+  description: "Two-layer KAN (2-2-1) trained on sin(π(x₁+x₂)) — compositional function benchmark"
+  version: "1.0"
+
+# Network architecture
+# layers defines node counts at each layer including input and output.
+# [2, 2, 1] = 2 inputs -> 2 hidden nodes -> 1 output
+network:
+  layers: [2, 2, 1]
+
+# B-spline parameters
+# grid_size    : number of equal intervals the [0,1] domain is divided into per edge
+# order        : polynomial degree of each piece - 3 = cubic (recommended, do not change)
+# max_grid_size: hard upper limit for grid extension - engine stops extending beyond this
+splines:
+  grid_size: 5
+  order: 3
+  max_grid_size: 20
+
+# Training parameters
+# learning_rate  : gradient descent step size - scale with 1/n_samples for stability
+# max_cycles     : hard cap on training cycles regardless of convergence
+# min_cycles     : always run at least this many cycles before checking convergence
+# convergence_eps: stop when per-cycle MSE improvement drops below this fraction (0.01 = 1%)
+training:
+  learning_rate: 0.0003
+  max_cycles: 100
+  min_cycles: 5
+  convergence_eps: 0.01
+
+# Data configuration
+# train    : path to training CSV - last column = target Y, all others = features X
+# test     : path to test CSV for generalisation measurement - leave empty to skip
+# normalise: reserved for future automatic normalisation - leave false for now
+data:
+  train: data_two_train.csv
+  test: data_two_test.csv
+  normalise: false
+
+# Output configuration
+# results_dir: directory for mse_history.csv, final_weights.json, training_config.json
+# save_weights: write final_weights.json after training completes
+# save_history: write mse_history.csv after training completes
+# prefix behaviour:
+#   "default"   - uses blueprint.name as the file prefix
+#   "timestamp" - uses YYYYMMDD_HHMMSS as the prefix
+#   "none"      - no prefix, files overwrite on each run
+#   any other string - used literally as the prefix
+output:
+  results_dir: results
+  save_weights: true
+  save_history: true
+  prefix: default
+
+# Supervisor configuration
+# Reserved for Phase 5 - leave enabled: false
+# enabled    : activates the supervisor goroutine when true
+# lr_min/max : bounds for automatic learning rate adjustment
+# window_size: number of cycles the supervisor observes before acting
+supervisor:
+  enabled: false
+  lr_min: 0.00001
+  lr_max: 0.01
+  window_size: 5

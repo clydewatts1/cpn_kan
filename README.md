@@ -1,10 +1,10 @@
 # KAN-CPN Engine
 
-A **Kolmogorov-Arnold Network (KAN)** implemented as a live **Colored Petri Net (CPN)** using the Actor Model in Go — standard library only, no external dependencies.
+A **Kolmogorov-Arnold Network (KAN)** implemented as a live **Colored Petri Net (CPN)** using the Actor Model in Go.
 
-> **Status:** v0.6 — two-layer KAN (2-2-1) with automatic grid extension implemented.
+> **Status:** v0.7 — two-layer KAN (2-2-1) with automatic grid extension and YAML-based runtime configuration.
 > Trains on coarse grid, refines to finer grids on convergence, and continues training.
-> Validated on 500-sample dataset.
+> Exports results with configurable filename prefixes for experiment tracking.
 
 ---
 
@@ -98,16 +98,23 @@ This is the architecture correctly signalling that it has more capacity than nee
 ```bash
 go run ./cmd/gen_single    # data_single.csv  — f(x) = x²,  500 rows
 go run ./cmd/gen_two       # data_two_train.csv (400 rows) + data_two_test.csv (100 rows)
-                           # f(x₁,x₂) = sin(πx₁) + cos(πx₂)
+                           # f(x₁,x₂) = sin(π(x₁ + x₂))
 ```
 
-**Train:**
+**Train (config-driven, recommended):**
 ```bash
-go run . -d data_two_train.csv                          # train only
-go run . -d data_two_train.csv -test data_two_test.csv  # train + test MSE each cycle
+go run . --config network_config.yaml
 ```
 
-**Requirements:** Go 1.22+. No other dependencies.
+**Optional CLI overrides:**
+```bash
+go run . --config network_config.yaml -d data_two_train.csv
+go run . --config network_config.yaml -d data_two_train.csv -test data_two_test.csv
+```
+
+**Requirements:**
+- Go 1.26.1 (per `go.mod`)
+- `gopkg.in/yaml.v3` (resolved through `go mod`)
 
 ---
 
@@ -201,6 +208,41 @@ RawData → [T1] → P1 → [T2] → Envelope(+TraceID) → P2
 
 ---
 
+## Configuration
+
+Runtime settings are now loaded from `network_config.yaml` via `--config`.
+
+High-level config blocks:
+- `blueprint` — identity metadata (`name`, `description`, `version`)
+- `network` — layer layout (default `[2, 2, 1]`)
+- `splines` — `grid_size`, `order`, `max_grid_size`
+- `training` — `learning_rate`, `max_cycles`, `min_cycles`, `convergence_eps`
+- `data` — train/test CSV paths
+- `output` — result directory, save toggles, filename prefix strategy
+- `supervisor` — reserved for future use (currently `enabled: false`)
+
+If the config file is missing or invalid, the engine exits with a configuration error.
+
+### Output Prefix Modes
+
+`output.prefix` controls result naming:
+- `default` or empty: uses `blueprint.name`
+- `timestamp`: uses `YYYYMMDD_HHMMSS`
+- `none`: writes unprefixed files
+- any other value: used literally
+
+Examples (with `blueprint.name: kan_221_compositional`):
+- `results/kan_221_compositional_mse_history.csv`
+- `results/kan_221_compositional_final_weights.json`
+- `results/kan_221_compositional_training_config.json`
+
+With `prefix: none`:
+- `results/mse_history.csv`
+- `results/final_weights.json`
+- `results/training_config.json`
+
+---
+
 ## Spline Mathematics
 
 Each KAN edge computes:
@@ -230,6 +272,8 @@ Where `Bᵢ,ₖ(x)` is evaluated via Cox-de Boor recursion (implemented in `T4_B
 | `maxCycles` | 100 | Hard cap |
 | `maxGridSize` | 20 | Phase 4 cap for automatic refinement (5 → 10 → 20) |
 
+These defaults are now sourced from `network_config.yaml` and exported in `training_config.json`.
+
 ---
 
 ## Extensibility
@@ -250,8 +294,11 @@ All existing weights are untouched. This makes the engine structurally immune to
 ```
 .
 ├── main.go                      # Engine orchestration and training loop
+├── config.go                    # YAML config loader/validator and output-prefix resolver
+├── network_config.yaml          # Default runtime config (blueprint + training/output settings)
 ├── core_structures.go           # All token and message types
 ├── go.mod
+├── go.sum
 │
 ├── cmd/
 │   ├── gen_single/main.go       # Generates data_single.csv
@@ -289,6 +336,8 @@ All existing weights are untouched. This makes the engine structurally immune to
     ├── data_single.csv          # 500 rows, f(x) = x²
     ├── data_two_train.csv       # 400 rows, f(x₁,x₂) = sin(πx₁) + cos(πx₂)
     └── data_two_test.csv        # 100 rows, same function
+
+Runtime outputs are written to `results/` with names controlled by `output.prefix`.
 ```
 
 ---

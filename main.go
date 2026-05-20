@@ -14,100 +14,35 @@ import (
 	"time"
 )
 
-const (
-	// gridSize controls how many intervals the [0,1] input domain is divided into
-	// for each B-spline activation function.
-	//
-	// Think of it like a ruler with gridSize equal segments. Each segment gets its
-	// own polynomial piece. More segments = more detail the spline can represent,
-	// but also more risk of overfitting to noise in the training data.
-	//
-	// gridSize=5 means the ruler has 5 segments: [0,0.2], [0.2,0.4] ... [0.8,1.0]
-	// This gives 8 learnable weights per edge (gridSize + order = 5 + 3 = 8).
-	//
-	// Increase gridSize if the network cannot capture sharp curves in the data.
-	// Decrease gridSize if the generalisation gap (train vs test MSE) is too large.
-	gridSize = 5
+func resultPath(dir, prefix, filename string) string {
+	if prefix == "" {
+		return filepath.Join(dir, filename)
+	}
+	return filepath.Join(dir, prefix+"_"+filename)
+}
 
-	// order is the polynomial degree of each spline piece.
-	// Order 3 = cubic splines — the standard for KANs and the KAN paper default.
-	//
-	// A cubic polynomial (ax³ + bx² + cx + d) can represent smooth curves
-	// including the sinusoidal shapes we are learning here. Lower order means
-	// simpler shapes (order 1 = straight lines). Higher order can represent
-	// more complex curves but is rarely needed in practice.
-	//
-	// Leave this at 3 unless you have a specific reason to change it.
-	order = 3
+func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
+	outputPattern := cfg.Output.ResultsDir + "/*"
+	if outputPrefix != "" {
+		outputPattern = filepath.Join(cfg.Output.ResultsDir, outputPrefix+"_*")
+	}
 
-	// learningRate controls how large each weight update step is during training.
-	//
-	// After the network makes a prediction and computes an error, it nudges each
-	// weight slightly in the direction that reduces that error. learningRate is
-	// the size of that nudge.
-	//
-	// Too high (e.g. 0.01):  weights overshoot the optimal value, MSE explodes
-	// Too low  (e.g. 0.00001): weights move so slowly the model never converges
-	// Just right (0.0003):   steady improvement each cycle, clean convergence
-	//
-	// The right value scales roughly with 1/n_samples. With 400 training samples
-	// and 6 edges each doing 400 sequential updates per cycle, 0.0003 gives
-	// stable learning without oscillation.
-	//
-	// If MSE increases between cycles — lower this value.
-	// If the model hits maxCycles without converging — raise this value slightly.
-	learningRate = 0.0003
-
-	// maxCycles is the hard upper limit on training cycles.
-	// One cycle = one full pass of all 400 training samples through the forward
-	// pass and backward pass. This is the safety net that prevents the engine
-	// from running forever if convergence is never reached.
-	//
-	// 100 cycles is generous for this dataset — in practice the engine converges
-	// around cycle 40-60 depending on the function being learned.
-	maxCycles = 100
-
-	// minCycles forces the engine to complete at least this many cycles before
-	// checking whether the model has converged.
-	//
-	// Why is this needed? In the first few cycles, improvement is steep and
-	// somewhat noisy. Without a minimum, the convergence check might trigger
-	// early on a cycle where improvement happened to be just below the threshold,
-	// stopping training prematurely before the weights have settled.
-	//
-	// 5 cycles is enough to get past the steep early phase of learning while
-	// not wasting time if the model genuinely converges quickly.
-	minCycles = 5
-
-	// convergenceEps is the threshold that defines "good enough" improvement.
-	// Training stops when the per-cycle MSE improvement drops below this value.
-	//
-	// The check is: (prevMSE - currentMSE) / prevMSE < convergenceEps
-	//
-	// 0.01 means stop when improvement drops below 1% per cycle.
-	//
-	// Example: if MSE was 0.065 last cycle and is 0.064 this cycle:
-	//   improvement = (0.065 - 0.064) / 0.065 = 0.0154 = 1.54%  → keep going
-	//
-	// Example: if MSE was 0.033 last cycle and is 0.0329 this cycle:
-	//   improvement = (0.033 - 0.0329) / 0.033 = 0.003 = 0.3%   → stop
-	//
-	// Increase convergenceEps (e.g. 0.02) to stop earlier with a less precise model.
-	// Decrease convergenceEps (e.g. 0.005) to keep training longer for more precision.
-	convergenceEps = 0.01
-
-	// Phase 4: grid extension
-	// When the engine converges on a coarse grid, instead of shutting down,
-	// it automatically refines the spline grid to a finer resolution and continues
-	// training from where it left off. Grid extension doubles gridSize each time:
-	// gridSize=5 → 10 → 20 → stop (maxGridSize=20)
-	//
-	// The mechanism: when convergence is detected and currentGridSize < maxGridSize,
-	// the engine triggers GridExtendRequest to all 6 P_W places. Each P_W fits
-	// new weights to the old spline curve via point interpolation, preserving
-	// the learned shape while giving the finer grid room to add detail.
-	maxGridSize = 20
-)
+	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
+	fmt.Println("║  KAN-CPN Engine                                              ║")
+	fmt.Println("╠══════════════════════════════════════════════════════════════╣")
+	fmt.Printf("║  Blueprint   : %s  v%s\n", cfg.Blueprint.Name, cfg.Blueprint.Version)
+	fmt.Printf("║  Description : %s\n", cfg.Blueprint.Description)
+	fmt.Printf("║  Config file : %s\n", configPath)
+	fmt.Println("╠══════════════════════════════════════════════════════════════╣")
+	fmt.Printf("║  Architecture: %v\n", cfg.Network.Layers)
+	fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
+		cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
+	fmt.Printf("║  Training    : lr=%.4f  maxCycles=%d  minCycles=%d\n",
+		cfg.Training.LearningRate, cfg.Training.MaxCycles, cfg.Training.MinCycles)
+	fmt.Printf("║  Data        : %s / %s\n", cfg.Data.Train, cfg.Data.Test)
+	fmt.Printf("║  Output      : %s\n", outputPattern)
+	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
+}
 
 // extendAllWeights sends a GridExtendRequest to all 6 P_W places,
 // waits for each to confirm the extension, and returns the new grid size
@@ -119,6 +54,7 @@ const (
 // preserving the learned function shape while giving the finer grid room to add detail.
 func extendAllWeights(
 	currentGridSize int,
+	splineOrder int,
 	extends [6]chan GridExtendRequest,
 ) (newGridSize int, newWeights [6]SplineWeights) {
 	// Double the grid size for the next phase of training.
@@ -135,28 +71,42 @@ func extendAllWeights(
 
 	fmt.Printf("\n[Grid Extension] %d → %d intervals. Basis weights: %d → %d per edge.\n",
 		currentGridSize, newGridSize,
-		currentGridSize+order, newGridSize+order)
+		currentGridSize+splineOrder, newGridSize+splineOrder)
 
 	return
 }
 
 func main() {
-	fmt.Println("=== Booting Two-Layer KAN CPN Engine (2-2-1) ===")
-
 	dataFlag := flag.String("data", "data.csv", "dataset CSV filename")
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
 	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
+	configFlag := flag.String("config", "network_config.yaml", "path to YAML config file")
 	flag.Parse()
+
+	cfg, err := LoadConfig(*configFlag)
+	if err != nil {
+		fmt.Printf("Configuration error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if *shortDFlag != "" {
+		cfg.Data.Train = *shortDFlag
+	} else if *dataFlag != "data.csv" {
+		cfg.Data.Train = *dataFlag
+	}
+	if *testFlag != "" {
+		cfg.Data.Test = *testFlag
+	}
+
+	outputPrefix := resolvePrefix(cfg)
+	printStartupBanner(cfg, *configFlag, outputPrefix)
 
 	// Current grid size (starts at initial value, may increase during Phase 4).
 	// We use a variable instead of a constant so we can modify it during grid extension.
-	currentGridSize := gridSize
+	currentGridSize := cfg.Splines.GridSize
+	currentLearningRate := cfg.Training.LearningRate
 
-	dataFilename := *dataFlag
-	if *shortDFlag != "" {
-		dataFilename = *shortDFlag
-	}
-
+	dataFilename := cfg.Data.Train
 	totalRows, err := countCSVRows(dataFilename)
 	if err != nil {
 		fmt.Printf("Engine Failed: %v\n", err)
@@ -174,17 +124,17 @@ func main() {
 	}
 
 	var testRows []csvRow
-	if *testFlag != "" {
-		testTotalRows, err := countCSVRows(*testFlag)
+	if cfg.Data.Test != "" {
+		testTotalRows, err := countCSVRows(cfg.Data.Test)
 		if err != nil {
 			fmt.Printf("Engine Failed: %v\n", err)
 			return
 		}
 		if testTotalRows == 0 {
-			fmt.Printf("Engine Failed: dataset %s contains no rows\n", *testFlag)
+			fmt.Printf("Engine Failed: dataset %s contains no rows\n", cfg.Data.Test)
 			return
 		}
-		testRows, err = loadCSVRows(*testFlag)
+		testRows, err = loadCSVRows(cfg.Data.Test)
 		if err != nil {
 			fmt.Printf("Engine Failed: %v\n", err)
 			return
@@ -193,23 +143,23 @@ func main() {
 
 	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
-	initialW00 := NewSplineWeights(currentGridSize, order)
-	initialW01 := NewSplineWeights(currentGridSize, order)
-	initialW10 := NewSplineWeights(currentGridSize, order)
-	initialW11 := NewSplineWeights(currentGridSize, order)
-	initialW20 := NewSplineWeights(currentGridSize, order)
-	initialW21 := NewSplineWeights(currentGridSize, order)
+	initialW00 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	initialW01 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	initialW10 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	initialW11 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	initialW20 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	initialW21 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
 
-	trainMSEHistory := make([]float64, maxCycles+1)
+	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
 	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
 
 	// Track which grid size was active at each cycle for clear logging.
-	gridSizeHistory := make([]int, maxCycles+1)
+	gridSizeHistory := make([]int, cfg.Training.MaxCycles+1)
 	gridSizeHistory[0] = currentGridSize
 
 	var testMSEHistory []float64
 	if testRows != nil {
-		testMSEHistory = make([]float64, maxCycles+1)
+		testMSEHistory = make([]float64, cfg.Training.MaxCycles+1)
 		testMSEHistory[0] = computeMSE(testRows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
 	}
 
@@ -241,20 +191,22 @@ func main() {
 	pw21Updates := make(chan WeightUpdateRequest, 20)
 	pw21Extends := make(chan GridExtendRequest, 1)
 
-	go P_W_SplineWeightPlace(0, NewSplineWeights(currentGridSize, order), pw00Reads, pw00Updates, pw00Extends)
-	go P_W_SplineWeightPlace(1, NewSplineWeights(currentGridSize, order), pw01Reads, pw01Updates, pw01Extends)
-	go P_W_SplineWeightPlace(2, NewSplineWeights(currentGridSize, order), pw10Reads, pw10Updates, pw10Extends)
-	go P_W_SplineWeightPlace(3, NewSplineWeights(currentGridSize, order), pw11Reads, pw11Updates, pw11Extends)
-	go P_W_SplineWeightPlace(4, NewSplineWeights(currentGridSize, order), pw20Reads, pw20Updates, pw20Extends)
-	go P_W_SplineWeightPlace(5, NewSplineWeights(currentGridSize, order), pw21Reads, pw21Updates, pw21Extends)
+	go P_W_SplineWeightPlace(0, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw00Reads, pw00Updates, pw00Extends)
+	go P_W_SplineWeightPlace(1, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw01Reads, pw01Updates, pw01Extends)
+	go P_W_SplineWeightPlace(2, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw10Reads, pw10Updates, pw10Extends)
+	go P_W_SplineWeightPlace(3, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw11Reads, pw11Updates, pw11Extends)
+	go P_W_SplineWeightPlace(4, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw20Reads, pw20Updates, pw20Extends)
+	go P_W_SplineWeightPlace(5, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw21Reads, pw21Updates, pw21Extends)
 
 	actualCycles := 0
 	converged := false
-	for cycle := 1; cycle <= maxCycles; cycle++ {
+	for cycle := 1; cycle <= cfg.Training.MaxCycles; cycle++ {
 		err := runTrainingCycle(
 			cycle,
-			maxCycles,
+			cfg.Training.MaxCycles,
 			currentGridSize,
+			cfg.Splines.Order,
+			currentLearningRate,
 			dataFilename,
 			totalRows,
 			pw00Reads,
@@ -309,21 +261,21 @@ func main() {
 
 		if testRows != nil {
 			fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-				cycle, maxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
 		} else {
 			fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-				cycle, maxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
 		}
 
-		if cycle >= minCycles && prevMSE > 0 {
+		if cycle >= cfg.Training.MinCycles && prevMSE > 0 {
 			improvement := (prevMSE - trainMSE) / prevMSE
-			if improvement < convergenceEps {
+			if improvement < cfg.Training.ConvergenceEps {
 				// Three-way branch: grid extend, continue training, or final convergence
-				if currentGridSize < maxGridSize {
+				if currentGridSize < cfg.Splines.MaxGridSize {
 					// Grid extension: extend to finer resolution and continue training
 					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
 						cycle, currentGridSize)
-					currentGridSize, _ = extendAllWeights(currentGridSize, [6]chan GridExtendRequest{
+					currentGridSize, _ = extendAllWeights(currentGridSize, cfg.Splines.Order, [6]chan GridExtendRequest{
 						pw00Extends, pw01Extends, pw10Extends, pw11Extends, pw20Extends, pw21Extends,
 					})
 					// Reset convergence tracking: measure improvement from this new baseline
@@ -338,8 +290,8 @@ func main() {
 			}
 		}
 
-		if cycle >= maxCycles {
-			fmt.Printf("\n[Max cycles reached] Stopped at cycle %d\n", maxCycles)
+		if cycle >= cfg.Training.MaxCycles {
+			fmt.Printf("\n[Max cycles reached] Stopped at cycle %d\n", cfg.Training.MaxCycles)
 			break
 		}
 	}
@@ -391,10 +343,12 @@ func main() {
 	// Fresh weights will be read from P_W goroutines at export time,
 	// ensuring we capture the current state after final grid extension.
 	writeResultsOutputs(
+		cfg,
+		outputPrefix,
 		dataFilename,
-		*testFlag,
+		cfg.Data.Test,
 		totalRows,
-		gridSize,
+		cfg.Splines.GridSize,
 		finalGrid,
 		actualCycles,
 		converged,
@@ -402,6 +356,7 @@ func main() {
 		testMSEHistory,
 		gridSizeHistory,
 		testRows != nil,
+		currentLearningRate,
 		pw00Reads,
 		pw01Reads,
 		pw10Reads,
@@ -435,6 +390,8 @@ func main() {
 func runTrainingCycle(
 	cycle, numCycles int,
 	currentGridSize int,
+	splineOrder int,
+	learningRate float64,
 	dataFilename string,
 	totalRows int,
 	pw00Reads chan WeightReadRequest,
@@ -509,21 +466,21 @@ func runTrainingCycle(
 	pGradRequests := make(chan GradientRequest, 20)
 	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
 
-	t4_00 := NewLayer1Transition(0, 0, currentGridSize, order)
-	t4_01 := NewLayer1Transition(0, 1, currentGridSize, order)
-	t4_10 := NewLayer1Transition(1, 0, currentGridSize, order)
-	t4_11 := NewLayer1Transition(1, 1, currentGridSize, order)
+	t4_00 := NewLayer1Transition(0, 0, currentGridSize, splineOrder)
+	t4_01 := NewLayer1Transition(0, 1, currentGridSize, splineOrder)
+	t4_10 := NewLayer1Transition(1, 0, currentGridSize, splineOrder)
+	t4_11 := NewLayer1Transition(1, 1, currentGridSize, splineOrder)
 
-	t5_00 := NewLayer2Transition(0, currentGridSize, order)
-	t5_10 := NewLayer2Transition(1, currentGridSize, order)
+	t5_00 := NewLayer2Transition(0, currentGridSize, splineOrder)
+	t5_10 := NewLayer2Transition(1, currentGridSize, splineOrder)
 
-	t7_20 := NewLayer2BackpropTransition(0, learningRate, currentGridSize, order)
-	t7_21 := NewLayer2BackpropTransition(1, learningRate, currentGridSize, order)
+	t7_20 := NewLayer2BackpropTransition(0, learningRate, currentGridSize, splineOrder)
+	t7_21 := NewLayer2BackpropTransition(1, learningRate, currentGridSize, splineOrder)
 
-	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, currentGridSize, order)
-	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, currentGridSize, order)
-	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, currentGridSize, order)
-	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, currentGridSize, order)
+	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, currentGridSize, splineOrder)
+	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, currentGridSize, splineOrder)
+	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, currentGridSize, splineOrder)
+	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, currentGridSize, splineOrder)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -590,6 +547,12 @@ type finalWeightsExport struct {
 }
 
 type trainingConfigExport struct {
+	Blueprint struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Version     string `json:"version"`
+	} `json:"blueprint"`
+	Prefix          string  `json:"prefix"`
 	Dataset         string  `json:"dataset"`
 	TestDataset     string  `json:"test_dataset"`
 	TotalRows       int     `json:"total_rows"`
@@ -606,6 +569,8 @@ type trainingConfigExport struct {
 }
 
 func writeResultsOutputs(
+	cfg *Config,
+	prefix string,
 	dataset string,
 	testDataset string,
 	totalRows int,
@@ -617,6 +582,7 @@ func writeResultsOutputs(
 	testMSEHistory []float64,
 	gridSizeHistory []int,
 	hasTest bool,
+	learningRate float64,
 	pw00Reads chan WeightReadRequest,
 	pw01Reads chan WeightReadRequest,
 	pw10Reads chan WeightReadRequest,
@@ -624,38 +590,46 @@ func writeResultsOutputs(
 	pw20Reads chan WeightReadRequest,
 	pw21Reads chan WeightReadRequest,
 ) {
-	resultsDir := "results"
+	resultsDir := cfg.Output.ResultsDir
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
 		fmt.Printf("[Warning] could not create results directory: %v\n", err)
 		return
 	}
 
-	mseCSVPath := filepath.Join(resultsDir, "mse_history.csv")
-	if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, actualCycles, hasTest); err != nil {
-		fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
+	if cfg.Output.SaveHistory {
+		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
+		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, actualCycles, hasTest); err != nil {
+			fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
+		}
 	}
 
-	finalWeightsPath := filepath.Join(resultsDir, "final_weights.json")
-	if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, order, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads); err != nil {
-		fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+	if cfg.Output.SaveWeights {
+		finalWeightsPath := resultPath(resultsDir, prefix, "final_weights.json")
+		if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads); err != nil {
+			fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+		}
 	}
 
-	trainingConfigPath := filepath.Join(resultsDir, "training_config.json")
+	trainingConfigPath := resultPath(resultsDir, prefix, "training_config.json")
 	config := trainingConfigExport{
+		Prefix:          prefix,
 		Dataset:         dataset,
 		TestDataset:     testDataset,
 		TotalRows:       totalRows,
 		InitialGridSize: initialGridSize,
 		FinalGridSize:   finalGridSize,
-		Order:           order,
+		Order:           cfg.Splines.Order,
 		LearningRate:    learningRate,
-		MaxCycles:       maxCycles,
-		MinCycles:       minCycles,
-		ConvergenceEps:  convergenceEps,
-		MaxGridSize:     maxGridSize,
+		MaxCycles:       cfg.Training.MaxCycles,
+		MinCycles:       cfg.Training.MinCycles,
+		ConvergenceEps:  cfg.Training.ConvergenceEps,
+		MaxGridSize:     cfg.Splines.MaxGridSize,
 		TotalCycles:     actualCycles,
 		Converged:       converged,
 	}
+	config.Blueprint.Name = cfg.Blueprint.Name
+	config.Blueprint.Description = cfg.Blueprint.Description
+	config.Blueprint.Version = cfg.Blueprint.Version
 	if err := writeTrainingConfigJSON(trainingConfigPath, config); err != nil {
 		fmt.Printf("[Warning] could not write %s: %v\n", trainingConfigPath, err)
 	}
