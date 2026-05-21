@@ -120,6 +120,8 @@ go run . --config network_config.yaml -d data_two_train.csv -test data_two_test.
 
 ## Architecture
 
+The runtime is now **config-first**: topology, spline/training limits, data paths, and output behavior are read from `network_config.yaml` (or another file passed via `--config`).
+
 ### The Two-Stroke Engine
 
 ```
@@ -241,6 +243,16 @@ With `prefix: none`:
 - `results/final_weights.json`
 - `results/training_config.json`
 
+### Notebook Visualisation and Prefixes
+
+`notebooks/kan_results_visualizer.ipynb` reads result files from `results/`.
+
+If your config uses prefixed outputs (for example `prefix: default`), either:
+- update the notebook input filenames to match your prefix, or
+- run with `output.prefix: none` to generate unprefixed files.
+
+The notebook also writes plot images back into `results/`.
+
 ---
 
 ## Spline Mathematics
@@ -331,10 +343,13 @@ All existing weights are untouched. This makes the engine structurally immune to
 │   └── diagrams/
 │       └── forward_prototype.dot
 │
+├── notebooks/
+│   └── kan_results_visualizer.ipynb
+│
 └── data/
     ├── data.csv                 # 3-row smoke test
     ├── data_single.csv          # 500 rows, f(x) = x²
-    ├── data_two_train.csv       # 400 rows, f(x₁,x₂) = sin(πx₁) + cos(πx₂)
+       ├── data_two_train.csv       # 400 rows, f(x₁,x₂) = sin(π(x₁ + x₂))
     └── data_two_test.csv        # 100 rows, same function
 
 Runtime outputs are written to `results/` with names controlled by `output.prefix`.
@@ -353,6 +368,12 @@ Each phase is independently runnable and verifiable before the next begins:
 - **Phase 3** ✅ — Two-layer KAN (2-2-1), cross-layer gradient propagation, -0.17% generalisation gap
 - **Phase 4** ✅ — Grid extension (progressive spline refinement with automatic 5 → 10 → 20 schedule)
 - **Phase 5** — Symbolic regression (identify mathematical form of learned functions)
+
+Current experiment workflow:
+1. Edit or copy `network_config.yaml` for a named blueprint/hyperparameter set.
+2. Run training with `go run . --config <your_config>.yaml`.
+3. Review exported metrics/weights in `results/` (respecting the configured prefix).
+4. Visualise with `notebooks/kan_results_visualizer.ipynb`.
 
 ---
 
