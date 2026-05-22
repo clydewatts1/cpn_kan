@@ -1,0 +1,151 @@
+digraph CPN_KAN_FullPasses {
+  rankdir=LR;
+  compound=true;
+  splines=true;
+  fontname="Helvetica";
+  label="KAN-CPN Network: Forward and Backward Passes";
+  labelloc="t";
+
+  node [fontname="Helvetica", style=filled, fillcolor=white];
+  edge [fontname="Helvetica", arrowsize=0.8];
+
+  // Places are ellipses.
+  node [shape=ellipse, color="#1f3b5c"];
+  P1 [label="P1_RawDataPlace"];
+  P2 [label="P2_SmartPlace"];
+  S3_0 [label="S3_SharedFeaturePlace_0"];
+  S3_1 [label="S3_SharedFeaturePlace_1"];
+  S10 [label="S10_TestDataPlace"];
+  PH0 [label="P_H_HiddenPlace_0"];
+  PH1 [label="P_H_HiddenPlace_1"];
+  PHV0 [label="P_H_VaultPlace_0"];
+  PHV1 [label="P_H_VaultPlace_1"];
+  P4 [label="P4_AggregationPlace"];
+  PLoss [label="P_Loss_LossPlace"];
+  PGrad [label="P_Grad_GradientPlace"];
+
+  PW00 [label="P_W_SplineWeightPlace_w00\n(x0->h0)"];
+  PW01 [label="P_W_SplineWeightPlace_w01\n(x0->h1)"];
+  PW10 [label="P_W_SplineWeightPlace_w10\n(x1->h0)"];
+  PW11 [label="P_W_SplineWeightPlace_w11\n(x1->h1)"];
+  PW20 [label="P_W_SplineWeightPlace_w20\n(h0->out)"];
+  PW21 [label="P_W_SplineWeightPlace_w21\n(h1->out)"];
+
+  // Transitions are boxes.
+  node [shape=box, color="#5c2a1f", fillcolor="#fff8f4"];
+  T1 [label="T1_LoadCSVTransition"];
+  T2 [label="T2_StamperTransition"];
+  T3 [label="T3_SplitterTransition"];
+
+  T4_00 [label="T4_00\nLayer1Transition"];
+  T4_01 [label="T4_01\nLayer1Transition"];
+  T4_10 [label="T4_10\nLayer1Transition"];
+  T4_11 [label="T4_11\nLayer1Transition"];
+
+  T5_00 [label="T5_00\nLayer2Transition"];
+  T5_10 [label="T5_10\nLayer2Transition"];
+  T5_SUM [label="T5_SumTransition"];
+
+  T7_20 [label="T7_20\nLayer2Backprop"];
+  T7_21 [label="T7_21\nLayer2Backprop"];
+  T7_00 [label="T7_00\nLayer1Backprop"];
+  T7_01 [label="T7_01\nLayer1Backprop"];
+  T7_10 [label="T7_10\nLayer1Backprop"];
+  T7_11 [label="T7_11\nLayer1Backprop"];
+
+  subgraph cluster_training_cycle {
+    label="Training Cycle (Forward + Backward)";
+    color="#7d8b99";
+    style=rounded;
+
+  subgraph cluster_forward {
+    label="Forward Pass";
+    color="#5dade2";
+    style=rounded;
+
+    forward_anchor [shape=point, width=0, label="", style=invis];
+
+    T1 -> P1 [color="#1f77b4", label="RawData"];
+    P1 -> T2 [color="#1f77b4", label="RawTokenRequest"];
+    T2 -> P2 [color="#1f77b4", label="Envelope(traceID)"];
+    P2 -> T3 [color="#1f77b4", label="TokenRequest"];
+
+    T3 -> S3_0 [color="#1f77b4", label="x0 micro-token"];
+    T3 -> S3_1 [color="#1f77b4", label="x1 micro-token"];
+    T3 -> S10 [color="#1f77b4", label="original fat token"];
+
+    S3_0 -> T4_00 [color="#1f77b4"];
+    S3_0 -> T4_01 [color="#1f77b4"];
+    S3_1 -> T4_10 [color="#1f77b4"];
+    S3_1 -> T4_11 [color="#1f77b4"];
+
+    PW00 -> T4_00 [color="#1f77b4", style=dashed, label="read w00"];
+    PW01 -> T4_01 [color="#1f77b4", style=dashed, label="read w01"];
+    PW10 -> T4_10 [color="#1f77b4", style=dashed, label="read w10"];
+    PW11 -> T4_11 [color="#1f77b4", style=dashed, label="read w11"];
+
+    T4_00 -> PH0 [color="#1f77b4", label="phi00(x0)"];
+    T4_10 -> PH0 [color="#1f77b4", label="phi10(x1)"];
+    T4_01 -> PH1 [color="#1f77b4", label="phi01(x0)"];
+    T4_11 -> PH1 [color="#1f77b4", label="phi11(x1)"];
+
+    PH0 -> T5_00 [color="#1f77b4"];
+    PH1 -> T5_10 [color="#1f77b4"];
+    PW20 -> T5_00 [color="#1f77b4", style=dashed, label="read w20"];
+    PW21 -> T5_10 [color="#1f77b4", style=dashed, label="read w21"];
+
+    T5_00 -> P4 [color="#1f77b4", label="phi20(h0)"];
+    T5_10 -> P4 [color="#1f77b4", label="phi21(h1)"];
+    T5_00 -> PHV0 [color="#1f77b4", label="h0 vault copy"];
+    T5_10 -> PHV1 [color="#1f77b4", label="h1 vault copy"];
+
+    P4 -> T5_SUM [color="#1f77b4", label="AggregatedToken"];
+    T5_SUM -> PLoss [color="#1f77b4", label="ErrorToken"];
+  }
+
+  subgraph cluster_backward {
+    label="Backward Pass";
+    color="#ec7063";
+    style=rounded;
+
+    backward_anchor [shape=point, width=0, label="", style=invis];
+
+    PLoss -> T7_20 [color="#d62728", label="error (peek)"];
+    PLoss -> T7_21 [color="#d62728", label="error (peek)"];
+
+    PHV0 -> T7_20 [color="#d62728", label="h0"];
+    PHV1 -> T7_21 [color="#d62728", label="h1"];
+
+    PW20 -> T7_20 [color="#d62728", style=dashed, label="read w20"];
+    PW21 -> T7_21 [color="#d62728", style=dashed, label="read w21"];
+    T7_20 -> PW20 [color="#d62728", label="update w20"];
+    T7_21 -> PW21 [color="#d62728", label="update w21"];
+
+    T7_20 -> PGrad [color="#d62728", label="GradientToken(h0)"];
+    T7_21 -> PGrad [color="#d62728", label="GradientToken(h1)"];
+
+    PGrad -> T7_00 [color="#d62728", label="grad h0"];
+    PGrad -> T7_10 [color="#d62728", label="grad h0"];
+    PGrad -> T7_01 [color="#d62728", label="grad h1"];
+    PGrad -> T7_11 [color="#d62728", label="grad h1"];
+
+    S10 -> T7_00 [color="#d62728", label="x0"];
+    S10 -> T7_01 [color="#d62728", label="x0"];
+    S10 -> T7_10 [color="#d62728", label="x1"];
+    S10 -> T7_11 [color="#d62728", label="x1"];
+
+    PW00 -> T7_00 [color="#d62728", style=dashed, label="read w00"];
+    PW01 -> T7_01 [color="#d62728", style=dashed, label="read w01"];
+    PW10 -> T7_10 [color="#d62728", style=dashed, label="read w10"];
+    PW11 -> T7_11 [color="#d62728", style=dashed, label="read w11"];
+
+    T7_00 -> PW00 [color="#d62728", label="update w00"];
+    T7_01 -> PW01 [color="#d62728", label="update w01"];
+    T7_10 -> PW10 [color="#d62728", label="update w10"];
+    T7_11 -> PW11 [color="#d62728", label="update w11"];
+  }
+
+  { rank=same; forward_anchor; backward_anchor; }
+  forward_anchor -> backward_anchor [style=invis, weight=100];
+  }
+}

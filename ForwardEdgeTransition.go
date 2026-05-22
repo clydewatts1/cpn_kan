@@ -1,0 +1,98 @@
+package main
+
+import "sync"
+
+// ForwardEdgeTransition is a stateless spline worker for any KAN edge
+// in the forward pass. One instance handles exactly one edge and reads
+// live weights from exactly one P_W place.
+//
+// Layer-1 usage:
+// - srcRequests reads a shared feature token from S3.
+// - dstIngress writes the activated value into one hidden-node fan-in place.
+// - vaultIngress is nil because layer 1 does not need a hidden-value vault copy.
+//
+// Layer-2 usage:
+// - srcRequests reads a completed hidden activation token from P_H.
+// - dstIngress writes the activated value into P4 for the output sum.
+// - vaultIngress is non-nil so the raw hidden activation h is copied into
+//   P_H_VaultPlace for the backward pass.
+type ForwardEdgeTransition struct {
+	fromIndex int
+	toIndex   int
+	label     string
+}
+
+// NewForwardEdgeTransition records which source index and destination index
+// this edge connects. The struct is intentionally small because the mutable
+// spline state stays in the P_W place instead of living inside the worker.
+func NewForwardEdgeTransition(fromIndex, toIndex int, label string) *ForwardEdgeTransition {
+	logf("[%s: Forward Edge] Initialised. from=%d to=%d\n", label, fromIndex, toIndex)
+
+	return &ForwardEdgeTransition{fromIndex: fromIndex, toIndex: toIndex, label: label}
+}
+
+// Run processes one trace ID at a time.
+//
+// The controlling design choice in this refactor is that the source place,
+// not the worker, handles waiting. S3 and P_H both queue requests when the
+// requested token is not ready yet, so this worker can send one blocking
+// consume request and wait for the reply without any polling loop.
+func (t *ForwardEdgeTransition) Run(
+	srcRequests chan<- TokenRequest,
+	pwReads chan<- WeightReadRequest,
+	dstIngress chan<- Envelope,
+	vaultIngress chan<- Envelope,
+	totalExpected int,
+	wg *sync.WaitGroup,
+) {
+	defer wg.Done()
+
+	srcInbox := make(chan *Envelope)
+	pwInbox := make(chan *SplineWeights)
+
+	expectedID := uint64(1)
+	for {
+		// Ask the source place to consume the next token for this TraceID.
+		// The place itself queues the request until the token exists.
+		srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
+		token := <-srcInbox
+		if token == nil {
+			return
+		}
+
+		// Fetch the current weights from this edge's dedicated weight place.
+		// The snapshot comes from P_W, so the worker stays stateless.
+		pwReads <- WeightReadRequest{ReplyTo: pwInbox}
+		sw := <-pwInbox
+
+		x := token.X[0]
+		phiVal := EvaluateSpline(x, sw.Weights, sw.Grid, sw.Order)
+
+		// Layer-2 edges also preserve the raw hidden activation h for backprop.
+		// We intentionally copy the pre-activation value, not phi(h), because
+		// the backward pass must re-evaluate the basis functions at h itself.
+		if vaultIngress != nil {
+			vaultIngress <- Envelope{
+				TraceID:        token.TraceID,
+				FeatureIndices: []int{t.fromIndex},
+				X:              []float64{x},
+				Y:              token.Y,
+			}
+		}
+
+		// Send the activated edge output into the next place in the net.
+		// FeatureIndices carries the source identity so downstream fan-in places
+		// can put each contribution into the correct slot.
+		dstIngress <- Envelope{
+			TraceID:        token.TraceID,
+			FeatureIndices: []int{t.fromIndex},
+			X:              []float64{phiVal},
+			Y:              token.Y,
+		}
+
+		expectedID++
+		if expectedID > uint64(totalExpected) {
+			return
+		}
+	}
+}

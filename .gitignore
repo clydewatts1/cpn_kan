@@ -33,3 +33,14 @@ go.work.sum
 
 # Training artifacts
 results/
+
+# Agent files
+.antigravity/
+.agent/bin/
+.agent/data/
+AGENTS.md
+
+# Logs
+.agent/logs/
+j*.txt
+run*.log

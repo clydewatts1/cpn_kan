@@ -81,6 +81,8 @@ type SplineWeights struct {
 	Grid    []float64
 	Weights []float64
 	Order   int
+	MinX    float64
+	MaxX    float64
 }
 
 // WeightReadRequest is the "read" message sent to a P_W SplineWeightPlace.
@@ -148,4 +150,12 @@ type GridExtendRequest struct {
 	// ReplyTo is where P_W will send the new SplineWeights after fitting.
 	// The caller can then use the new weights for subsequent calculations.
 	ReplyTo chan SplineWeights
+}
+
+// GridReduceRequest tells P_W to replace its internal weights with a coarser-grid
+// SplineWeights. Sent by main.go when overfitting is detected.
+// P_W re-interpolates the old curve onto the smaller grid using Greville abscissae.
+type GridReduceRequest struct {
+	NewGridSize int
+	ReplyTo     chan SplineWeights
 }

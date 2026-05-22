@@ -1,6 +1,5 @@
 package main
 
-import "fmt"
 
 // hiddenPair stores partial feature contributions for one hidden node and one TraceID.
 // We hold contributions until all expected inputs have arrived, then release one hidden token.
@@ -15,14 +14,35 @@ type hiddenPair struct {
 func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan TokenRequest, numInputs int) {
 	pending := make(map[uint64]*hiddenPair)
 	ready := make(map[uint64]Envelope)
+	pendingRequests := make(map[uint64][]TokenRequest)
 
-	fmt.Printf("[P_H%d: Hidden Place] Booted. Waiting for %d inputs per TraceID.\n", hiddenIndex, numInputs)
+	// Educational Comment for Beginner Go Programmers:
+	// Use logf instead of fmt.Printf to make booting prints conditional.
+	logf("[P_H%d: Hidden Place] Booted. Waiting for %d inputs per TraceID.\n", hiddenIndex, numInputs)
+
 
 	for {
+		if ingress == nil && requests == nil {
+			// Educational Comment for Beginner Go Programmers:
+			// logf avoids printing this shutdown log in non-verbose modes.
+			logf("[P_H%d: Hidden Place] Requests and ingress closed. Shutting down.\n", hiddenIndex)
+
+			return
+		}
+
 		select {
 		case token, ok := <-ingress:
 			if !ok {
-				fmt.Printf("[P_H%d: Hidden Place] Ingress closed.\n", hiddenIndex)
+				for _, reqs := range pendingRequests {
+					for _, req := range reqs {
+						req.ReplyTo <- nil
+					}
+				}
+				pendingRequests = make(map[uint64][]TokenRequest)
+				// Educational Comment for Beginner Go Programmers:
+				// Gate ingress status logging under logf.
+				logf("[P_H%d: Hidden Place] Ingress closed.\n", hiddenIndex)
+
 				return
 			}
 
@@ -54,13 +74,39 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 					Y:              pair.y,
 				}
 				delete(pending, traceID)
-				fmt.Printf("[P_H%d: Hidden Place] TraceID %d complete. h=%.6f\n", hiddenIndex, traceID, sum)
+				// Educational Comment for Beginner Go Programmers:
+				// Gate high-frequency token assembly logging under logf.
+				logf("[P_H%d: Hidden Place] TraceID %d complete. h=%.6f\n", hiddenIndex, traceID, sum)
+
+
+				if waiting, exists := pendingRequests[traceID]; exists {
+					for _, req := range waiting {
+						tok, tokExists := ready[traceID]
+						if !tokExists {
+							break
+						}
+						tokCopy := tok
+						req.ReplyTo <- &tokCopy
+						if !req.PeekOnly {
+							delete(ready, traceID)
+						}
+					}
+					delete(pendingRequests, traceID)
+				}
 			}
 
-		case req := <-requests:
+		case req, ok := <-requests:
+			if !ok {
+				requests = nil
+				// Educational Comment for Beginner Go Programmers:
+				// Gate requests status logging under logf.
+				logf("[P_H%d: Hidden Place] Requests closed.\n", hiddenIndex)
+
+				continue
+			}
 			token, exists := ready[req.TraceID]
 			if !exists {
-				req.ReplyTo <- nil
+				pendingRequests[req.TraceID] = append(pendingRequests[req.TraceID], req)
 				continue
 			}
 

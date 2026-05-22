@@ -37,6 +37,9 @@ func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
 	fmt.Printf("║  Architecture: %v\n", cfg.Network.Layers)
 	fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
 		cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
+	fmt.Printf("║  Adaptation  : minGridSize=%d  lrScale=%.2f  reduceThreshold=%.2f\n",
+		cfg.Splines.MinGridSize, cfg.Splines.LRScaleOnExtend, cfg.Splines.ReduceThreshold)
+	fmt.Printf("║  Cooldown    : gridCooldownCycles=%d\n", cfg.Splines.GridCooldown)
 	fmt.Printf("║  Training    : lr=%.4f  maxCycles=%d  minCycles=%d\n",
 		cfg.Training.LearningRate, cfg.Training.MaxCycles, cfg.Training.MinCycles)
 	fmt.Printf("║  Data        : %s / %s\n", cfg.Data.Train, cfg.Data.Test)
@@ -44,36 +47,131 @@ func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 }
 
-// extendAllWeights sends a GridExtendRequest to all 6 P_W places,
-// waits for each to confirm the extension, and returns the new grid size
-// and the updated weights. Called when convergence is detected and
-// currentGridSize < maxGridSize.
-//
-// This function orchestrates a synchronized grid extension across all edges.
-// Each P_W fits its new weights to the old curve via point interpolation,
-// preserving the learned function shape while giving the finer grid room to add detail.
-func extendAllWeights(
-	currentGridSize int,
-	splineOrder int,
-	extends [6]chan GridExtendRequest,
-) (newGridSize int, newWeights [6]SplineWeights) {
-	// Double the grid size for the next phase of training.
-	newGridSize = currentGridSize * 2
+// isOverridden reports whether the config file contains an explicit override
+// entry for a given edge ID. Used only for startup diagnostics.
+func isOverridden(cfg *Config, edgeID string) bool {
+	_, ok := cfg.Edges[edgeID]
+	return ok
+}
 
-	// Create a shared reply channel to collect responses from all 6 P_W places.
+func printResolvedEdgeConfigs(cfg *Config, edges [6]ResolvedEdgeConfig) {
+	fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR")
+	fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------")
+	for _, e := range edges {
+		marker := ""
+		if isOverridden(cfg, e.EdgeID) {
+			marker = " *"
+		}
+		fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f%s\n",
+			e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, marker)
+	}
+	fmt.Println("[Edge Config]  * = overridden from default")
+}
+
+// extendAllWeights applies per-edge grid extension respecting each edge's
+// own MaxGridSize. Edges already at max are skipped.
+func extendAllWeights(
+	edges [6]ResolvedEdgeConfig,
+	lrScale float64,
+	extends [6]chan GridExtendRequest,
+) (updated [6]ResolvedEdgeConfig, anyExtended bool) {
+	updated = edges
 	replyTo := make(chan SplineWeights, 1)
 
-	// Send grid extension request to all 6 edges and collect the fitted weights.
 	for i, ext := range extends {
-		ext <- GridExtendRequest{NewGridSize: newGridSize, ReplyTo: replyTo}
-		newWeights[i] = <-replyTo
+		newSize := updated[i].GridSize * 2
+		if newSize > updated[i].MaxGridSize {
+			newSize = updated[i].MaxGridSize
+		}
+		if newSize == updated[i].GridSize {
+			continue
+		}
+
+		ext <- GridExtendRequest{NewGridSize: newSize, ReplyTo: replyTo}
+		<-replyTo
+
+		oldSize := updated[i].GridSize
+		oldLR := updated[i].LearningRate
+		updated[i].GridSize = newSize
+		if lrScale > 0 {
+			updated[i].LearningRate = oldLR * lrScale
+		}
+		fmt.Printf("\n[Grid Extension:%s] %d -> %d intervals. Basis weights: %d -> %d. LR: %.6f -> %.6f\n",
+			updated[i].EdgeID,
+			oldSize,
+			newSize,
+			oldSize+updated[i].Order,
+			newSize+updated[i].Order,
+			oldLR,
+			updated[i].LearningRate,
+		)
+
+		anyExtended = true
 	}
 
-	fmt.Printf("\n[Grid Extension] %d → %d intervals. Basis weights: %d → %d per edge.\n",
-		currentGridSize, newGridSize,
-		currentGridSize+splineOrder, newGridSize+splineOrder)
+	return updated, anyExtended
+}
 
-	return
+// reduceAllWeights applies per-edge grid reduction respecting each edge's
+// own MinGridSize. Edges already at min are skipped.
+func reduceAllWeights(
+	edges [6]ResolvedEdgeConfig,
+	lrScaleOnExtend float64,
+	reduces [6]chan GridReduceRequest,
+) (updated [6]ResolvedEdgeConfig, anyReduced bool) {
+	updated = edges
+	replyTo := make(chan SplineWeights, 1)
+	for i, red := range reduces {
+		newSize := updated[i].GridSize / 2
+		if newSize < updated[i].MinGridSize {
+			newSize = updated[i].MinGridSize
+		}
+		if newSize == updated[i].GridSize {
+			continue
+		}
+
+		red <- GridReduceRequest{NewGridSize: newSize, ReplyTo: replyTo}
+		<-replyTo
+
+		oldSize := updated[i].GridSize
+		oldLR := updated[i].LearningRate
+		updated[i].GridSize = newSize
+		if lrScaleOnExtend > 0 {
+			updated[i].LearningRate = oldLR / lrScaleOnExtend
+		}
+
+		fmt.Printf("\n[Grid Reduction:%s] %d -> %d intervals. Basis weights: %d -> %d. LR: %.6f -> %.6f\n",
+			updated[i].EdgeID,
+			oldSize,
+			newSize,
+			oldSize+updated[i].Order,
+			newSize+updated[i].Order,
+			oldLR,
+			updated[i].LearningRate,
+		)
+
+		anyReduced = true
+	}
+
+	return updated, anyReduced
+}
+
+func anyEdgeCanExtend(edges [6]ResolvedEdgeConfig) bool {
+	for _, e := range edges {
+		if e.GridSize < e.MaxGridSize {
+			return true
+		}
+	}
+	return false
+}
+
+func anyEdgeCanReduce(edges [6]ResolvedEdgeConfig) bool {
+	for _, e := range edges {
+		if e.GridSize > e.MinGridSize {
+			return true
+		}
+	}
+	return false
 }
 
 func main() {
@@ -89,6 +187,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Educational Comment for Beginner Go Programmers:
+	// Here, we assign the `Verbose` boolean value from our parsed configuration struct (`cfg.Training.Verbose`)
+	// to the global package-level variable `verbose` (defined in logging.go).
+	// Since both main.go and logging.go belong to "package main", main.go has direct access to it.
+	// This activates or deactivates detailed token-level logging across all files in the project.
+	verbose = cfg.Training.Verbose
+
 	if *shortDFlag != "" {
 		cfg.Data.Train = *shortDFlag
 	} else if *dataFlag != "data.csv" {
@@ -101,10 +206,20 @@ func main() {
 	outputPrefix := resolvePrefix(cfg)
 	printStartupBanner(cfg, *configFlag, outputPrefix)
 
-	// Current grid size (starts at initial value, may increase during Phase 4).
-	// We use a variable instead of a constant so we can modify it during grid extension.
-	currentGridSize := cfg.Splines.GridSize
-	currentLearningRate := cfg.Training.LearningRate
+	e00 := ResolveEdge(cfg, "L1_00")
+	e01 := ResolveEdge(cfg, "L1_01")
+	e10 := ResolveEdge(cfg, "L1_10")
+	e11 := ResolveEdge(cfg, "L1_11")
+	e20 := ResolveEdge(cfg, "L2_00")
+	e21 := ResolveEdge(cfg, "L2_10")
+	edgeStates := [6]ResolvedEdgeConfig{e00, e01, e10, e11, e20, e21}
+	printResolvedEdgeConfigs(cfg, edgeStates)
+
+	// Preserve representative values for logging/output compatibility.
+	// Runtime behavior uses edgeStates directly.
+	currentGridSize := edgeStates[0].GridSize
+	currentLearningRate := edgeStates[0].LearningRate
+	initialGridSize := currentGridSize
 
 	dataFilename := cfg.Data.Train
 	totalRows, err := countCSVRows(dataFilename)
@@ -143,12 +258,27 @@ func main() {
 
 	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
-	initialW00 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
-	initialW01 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
-	initialW10 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
-	initialW11 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
-	initialW20 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
-	initialW21 := NewSplineWeights(currentGridSize, cfg.Splines.Order)
+	// Layer-1 receives raw x features in [0,1]. Layer-2 receives hidden activations
+	// that can be substantially larger, so we estimate a data-driven domain.
+	h0Min, h0Max, h1Min, h1Max := estimateHiddenRange(rows)
+	marginFraction := 0.10
+	expand := func(minV, maxV float64) (float64, float64) {
+		span := maxV - minV
+		if span <= 0 {
+			span = 1.0
+		}
+		margin := marginFraction * span
+		return minV - margin, maxV + margin
+	}
+	h0DomainMin, h0DomainMax := expand(h0Min, h0Max)
+	h1DomainMin, h1DomainMax := expand(h1Min, h1Max)
+
+	initialW00 := NewSplineWeights(edgeStates[0].GridSize, edgeStates[0].Order, 0.0, 1.0)
+	initialW01 := NewSplineWeights(edgeStates[1].GridSize, edgeStates[1].Order, 0.0, 1.0)
+	initialW10 := NewSplineWeights(edgeStates[2].GridSize, edgeStates[2].Order, 0.0, 1.0)
+	initialW11 := NewSplineWeights(edgeStates[3].GridSize, edgeStates[3].Order, 0.0, 1.0)
+	initialW20 := NewSplineWeights(edgeStates[4].GridSize, edgeStates[4].Order, h0DomainMin, h0DomainMax)
+	initialW21 := NewSplineWeights(edgeStates[5].GridSize, edgeStates[5].Order, h1DomainMin, h1DomainMax)
 
 	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
 	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
@@ -156,6 +286,8 @@ func main() {
 	// Track which grid size was active at each cycle for clear logging.
 	gridSizeHistory := make([]int, cfg.Training.MaxCycles+1)
 	gridSizeHistory[0] = currentGridSize
+	gridEventHistory := make([]string, cfg.Training.MaxCycles+1)
+	gridEventHistory[0] = "init"
 
 	var testMSEHistory []float64
 	if testRows != nil {
@@ -175,38 +307,54 @@ func main() {
 	pw00Reads := make(chan WeightReadRequest, 20)
 	pw00Updates := make(chan WeightUpdateRequest, 20)
 	pw00Extends := make(chan GridExtendRequest, 1)
+	pw00Reduces := make(chan GridReduceRequest, 1)
 	pw01Reads := make(chan WeightReadRequest, 20)
 	pw01Updates := make(chan WeightUpdateRequest, 20)
 	pw01Extends := make(chan GridExtendRequest, 1)
+	pw01Reduces := make(chan GridReduceRequest, 1)
 	pw10Reads := make(chan WeightReadRequest, 20)
 	pw10Updates := make(chan WeightUpdateRequest, 20)
 	pw10Extends := make(chan GridExtendRequest, 1)
+	pw10Reduces := make(chan GridReduceRequest, 1)
 	pw11Reads := make(chan WeightReadRequest, 20)
 	pw11Updates := make(chan WeightUpdateRequest, 20)
 	pw11Extends := make(chan GridExtendRequest, 1)
+	pw11Reduces := make(chan GridReduceRequest, 1)
 	pw20Reads := make(chan WeightReadRequest, 20)
 	pw20Updates := make(chan WeightUpdateRequest, 20)
 	pw20Extends := make(chan GridExtendRequest, 1)
+	pw20Reduces := make(chan GridReduceRequest, 1)
 	pw21Reads := make(chan WeightReadRequest, 20)
 	pw21Updates := make(chan WeightUpdateRequest, 20)
 	pw21Extends := make(chan GridExtendRequest, 1)
+	pw21Reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw00Reads, pw00Updates, pw00Extends)
-	go P_W_SplineWeightPlace(1, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw01Reads, pw01Updates, pw01Extends)
-	go P_W_SplineWeightPlace(2, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw10Reads, pw10Updates, pw10Extends)
-	go P_W_SplineWeightPlace(3, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw11Reads, pw11Updates, pw11Extends)
-	go P_W_SplineWeightPlace(4, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw20Reads, pw20Updates, pw20Extends)
-	go P_W_SplineWeightPlace(5, NewSplineWeights(currentGridSize, cfg.Splines.Order), pw21Reads, pw21Updates, pw21Extends)
+	go P_W_SplineWeightPlace(0, initialW00, pw00Reads, pw00Updates, pw00Extends, pw00Reduces)
+	go P_W_SplineWeightPlace(1, initialW01, pw01Reads, pw01Updates, pw01Extends, pw01Reduces)
+	go P_W_SplineWeightPlace(2, initialW10, pw10Reads, pw10Updates, pw10Extends, pw10Reduces)
+	go P_W_SplineWeightPlace(3, initialW11, pw11Reads, pw11Updates, pw11Extends, pw11Reduces)
+	go P_W_SplineWeightPlace(4, initialW20, pw20Reads, pw20Updates, pw20Extends, pw20Reduces)
+	go P_W_SplineWeightPlace(5, initialW21, pw21Reads, pw21Updates, pw21Extends, pw21Reduces)
 
 	actualCycles := 0
 	converged := false
+	lastGridEventCycle := -cfg.Splines.GridCooldown
+
+	// gapHistory is a rolling window slice that stores the generalization gap
+	// values (testMSE - trainMSE) / trainMSE for the last 5 cycles.
+	// We use a slice here because Go slices are lightweight, dynamically-sized
+	// views into an underlying array, making them ideal for managing a sliding window.
+	// We pre-allocate a capacity of 5 to avoid slice re-allocation overhead as elements
+	// are appended.
+	gapHistory := make([]float64, 0, 5)
+
 	for cycle := 1; cycle <= cfg.Training.MaxCycles; cycle++ {
+		gridEventHistory[cycle] = "none"
+		canGridAdapt := (cycle - lastGridEventCycle) >= cfg.Splines.GridCooldown
 		err := runTrainingCycle(
 			cycle,
 			cfg.Training.MaxCycles,
-			currentGridSize,
-			cfg.Splines.Order,
-			currentLearningRate,
+			edgeStates,
 			dataFilename,
 			totalRows,
 			pw00Reads,
@@ -242,6 +390,21 @@ func main() {
 		if testRows != nil {
 			testMSE = computeMSE(testRows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 			testMSEHistory[cycle] = testMSE
+
+			// If testing data is available and training loss is positive, calculate the generalization gap.
+			// The generalization gap measures how much better the model performs on the training data than
+			// on unseen testing data. A rising generalization gap is a classic indicator of overfitting.
+			if trainMSE > 0 {
+				genGap := (testMSE - trainMSE) / trainMSE
+				gapHistory = append(gapHistory, genGap)
+
+				// Keep only the most recent 5 cycles of history to create a rolling window.
+				// In Go, slicing a slice using [1:] returns a new slice pointing to index 1 of the same
+				// underlying array, effectively dropping the oldest element (index 0) without copying the data.
+				if len(gapHistory) > 5 {
+					gapHistory = gapHistory[1:]
+				}
+			}
 		}
 
 		actualCycles = cycle
@@ -262,6 +425,51 @@ func main() {
 		if testRows != nil {
 			fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
 				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+
+			if trainMSE > 0 && anyEdgeCanReduce(edgeStates) {
+				// Compute the average generalization gap over the rolling history window.
+				// This acts as a low-pass filter to smooth out temporary spikes in loss.
+				var avgGap float64
+				if len(gapHistory) > 0 {
+					var sum float64
+					for _, g := range gapHistory {
+						sum += g
+					}
+					avgGap = sum / float64(len(gapHistory))
+				} else {
+					avgGap = (testMSE - trainMSE) / trainMSE
+				}
+
+				if avgGap > cfg.Splines.ReduceThreshold && canGridAdapt {
+					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
+						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
+						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
+						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+
+					// Print the current gap alongside the rolling average to make it clear that the trigger is gated.
+					fmt.Printf("[Overfitting at cycle %d] rolling avgGap=%.2f%% (current genGap=%.2f%%) > threshold=%.2f%%. Reducing grid...\n",
+						cycle, avgGap*100, ((testMSE-trainMSE)/trainMSE)*100, cfg.Splines.ReduceThreshold*100)
+
+					edgeStates, reduced := reduceAllWeights(
+						edgeStates,
+						cfg.Splines.LRScaleOnExtend,
+						[6]chan GridReduceRequest{pw00Reduces, pw01Reduces, pw10Reduces, pw11Reduces, pw20Reduces, pw21Reduces},
+					)
+					if !reduced {
+						continue
+					}
+					currentGridSize = edgeStates[0].GridSize
+					currentLearningRate = edgeStates[0].LearningRate
+					gridEventHistory[cycle] = "reduce"
+					lastGridEventCycle = cycle
+
+					// Reset the rolling gap history because we have reduced the grid resolution.
+					// Slicing to clear or allocating a fresh slice resets our tracking for the new grid configuration.
+					gapHistory = make([]float64, 0, 5)
+					continue
+				}
+			}
 		} else {
 			fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
 				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
@@ -269,17 +477,35 @@ func main() {
 
 		if cycle >= cfg.Training.MinCycles && prevMSE > 0 {
 			improvement := (prevMSE - trainMSE) / prevMSE
-			if improvement < cfg.Training.ConvergenceEps {
+			if improvement >= 0 && improvement < cfg.Training.ConvergenceEps {
 				// Three-way branch: grid extend, continue training, or final convergence
-				if currentGridSize < cfg.Splines.MaxGridSize {
+				if anyEdgeCanExtend(edgeStates) && canGridAdapt {
 					// Grid extension: extend to finer resolution and continue training
+					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
+						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
+						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
+						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
 					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
 						cycle, currentGridSize)
-					currentGridSize, _ = extendAllWeights(currentGridSize, cfg.Splines.Order, [6]chan GridExtendRequest{
-						pw00Extends, pw01Extends, pw10Extends, pw11Extends, pw20Extends, pw21Extends,
-					})
+					edgeStates, extended := extendAllWeights(
+						edgeStates,
+						cfg.Splines.LRScaleOnExtend,
+						[6]chan GridExtendRequest{pw00Extends, pw01Extends, pw10Extends, pw11Extends, pw20Extends, pw21Extends},
+					)
+					if !extended {
+						continue
+					}
+					currentGridSize = edgeStates[0].GridSize
+					currentLearningRate = edgeStates[0].LearningRate
+					gridEventHistory[cycle] = "extend"
+					lastGridEventCycle = cycle
 					// Reset convergence tracking: measure improvement from this new baseline
 					prevMSE = trainMSE
+
+					// Reset the rolling gap history because we have extended the grid resolution.
+					// A fresh grid setup acts as a new training baseline, so we discard previous history.
+					gapHistory = make([]float64, 0, 5)
 					continue
 				}
 				// Final convergence: grid is at maximum resolution
@@ -348,13 +574,14 @@ func main() {
 		dataFilename,
 		cfg.Data.Test,
 		totalRows,
-		cfg.Splines.GridSize,
+		initialGridSize,
 		finalGrid,
 		actualCycles,
 		converged,
 		trainMSEHistory,
 		testMSEHistory,
 		gridSizeHistory,
+		gridEventHistory,
 		testRows != nil,
 		currentLearningRate,
 		pw00Reads,
@@ -368,30 +595,33 @@ func main() {
 	close(pw00Reads)
 	close(pw00Updates)
 	close(pw00Extends)
+	close(pw00Reduces)
 	close(pw01Reads)
 	close(pw01Updates)
 	close(pw01Extends)
+	close(pw01Reduces)
 	close(pw10Reads)
 	close(pw10Updates)
 	close(pw10Extends)
+	close(pw10Reduces)
 	close(pw11Reads)
 	close(pw11Updates)
 	close(pw11Extends)
+	close(pw11Reduces)
 	close(pw20Reads)
 	close(pw20Updates)
 	close(pw20Extends)
+	close(pw20Reduces)
 	close(pw21Reads)
 	close(pw21Updates)
 	close(pw21Extends)
-
+	close(pw21Reduces)
 	fmt.Println("\n=== Engine Shutdown Cleanly ===")
 }
 
 func runTrainingCycle(
 	cycle, numCycles int,
-	currentGridSize int,
-	splineOrder int,
-	learningRate float64,
+	edges [6]ResolvedEdgeConfig,
 	dataFilename string,
 	totalRows int,
 	pw00Reads chan WeightReadRequest,
@@ -466,21 +696,27 @@ func runTrainingCycle(
 	pGradRequests := make(chan GradientRequest, 20)
 	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
 
-	t4_00 := NewLayer1Transition(0, 0, currentGridSize, splineOrder)
-	t4_01 := NewLayer1Transition(0, 1, currentGridSize, splineOrder)
-	t4_10 := NewLayer1Transition(1, 0, currentGridSize, splineOrder)
-	t4_11 := NewLayer1Transition(1, 1, currentGridSize, splineOrder)
+	// Layer-1 forward edges read feature micro-tokens from S3 and write into hidden fan-in places.
+	t4_00 := NewForwardEdgeTransition(0, 0, "T4_00")
+	t4_01 := NewForwardEdgeTransition(0, 1, "T4_01")
+	t4_10 := NewForwardEdgeTransition(1, 0, "T4_10")
+	t4_11 := NewForwardEdgeTransition(1, 1, "T4_11")
 
-	t5_00 := NewLayer2Transition(0, currentGridSize, splineOrder)
-	t5_10 := NewLayer2Transition(1, currentGridSize, splineOrder)
+	// Layer-2 forward edges read hidden activations from P_H, preserve raw h in the hidden vault,
+	// and send phi(h) into the output aggregation place.
+	t5_00 := NewForwardEdgeTransition(0, 0, "T5_00")
+	t5_10 := NewForwardEdgeTransition(1, 0, "T5_10")
 
-	t7_20 := NewLayer2BackpropTransition(0, learningRate, currentGridSize, splineOrder)
-	t7_21 := NewLayer2BackpropTransition(1, learningRate, currentGridSize, splineOrder)
+	// Layer-2 backprop uses the hidden vault as its basis-input source because those weights are
+	// defined over hidden activations h, not over the original S10 input vector.
+	t7_20 := NewBackpropEdgeTransition(0, 0, "T7_20", edges[4].LearningRate, edges[4].GridSize, edges[4].Order)
+	t7_21 := NewBackpropEdgeTransition(0, 1, "T7_21", edges[5].LearningRate, edges[5].GridSize, edges[5].Order)
 
-	t7_00 := NewLayer1BackpropTransition(0, 0, learningRate, currentGridSize, splineOrder)
-	t7_01 := NewLayer1BackpropTransition(0, 1, learningRate, currentGridSize, splineOrder)
-	t7_10 := NewLayer1BackpropTransition(1, 0, learningRate, currentGridSize, splineOrder)
-	t7_11 := NewLayer1BackpropTransition(1, 1, learningRate, currentGridSize, splineOrder)
+	// Layer-1 backprop uses the original input vector from S10, so inputIndex selects x0 or x1.
+	t7_00 := NewBackpropEdgeTransition(0, 0, "T7_00", edges[0].LearningRate, edges[0].GridSize, edges[0].Order)
+	t7_01 := NewBackpropEdgeTransition(0, 1, "T7_01", edges[1].LearningRate, edges[1].GridSize, edges[1].Order)
+	t7_10 := NewBackpropEdgeTransition(1, 0, "T7_10", edges[2].LearningRate, edges[2].GridSize, edges[2].Order)
+	t7_11 := NewBackpropEdgeTransition(1, 1, "T7_11", edges[3].LearningRate, edges[3].GridSize, edges[3].Order)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -493,25 +729,38 @@ func runTrainingCycle(
 	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
 	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
 
-	go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, totalRows, &wg)
-	go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, totalRows, &wg)
-	go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, totalRows, &wg)
-	go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, totalRows, &wg)
+	go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, nil, totalRows, &wg)
+	go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, nil, totalRows, &wg)
+	go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, nil, totalRows, &wg)
+	go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, nil, totalRows, &wg)
 
 	go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
 	go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
 
 	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
 
-	go t7_20.Run(pLossRequests, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
-	go t7_21.Run(pLossRequests, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
+	go t7_20.Run(pLossRequests, nil, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
+	go t7_21.Run(pLossRequests, nil, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
 
-	go t7_00.Run(pGradRequests, s10Requests, pw00Reads, pw00Updates, totalRows, &wg)
-	go t7_01.Run(pGradRequests, s10Requests, pw01Reads, pw01Updates, totalRows, &wg)
-	go t7_10.Run(pGradRequests, s10Requests, pw10Reads, pw10Updates, totalRows, &wg)
-	go t7_11.Run(pGradRequests, s10Requests, pw11Reads, pw11Updates, totalRows, &wg)
+	go t7_00.Run(nil, pGradRequests, s10Requests, pw00Reads, pw00Updates, nil, totalRows, &wg)
+	go t7_01.Run(nil, pGradRequests, s10Requests, pw01Reads, pw01Updates, nil, totalRows, &wg)
+	go t7_10.Run(nil, pGradRequests, s10Requests, pw10Reads, pw10Updates, nil, totalRows, &wg)
+	go t7_11.Run(nil, pGradRequests, s10Requests, pw11Reads, pw11Updates, nil, totalRows, &wg)
 
 	wg.Wait()
+
+	close(s1Requests)
+	close(s2Requests)
+	close(s3_0_Requests)
+	close(s3_1_Requests)
+	close(s10Requests)
+	close(pH0Requests)
+	close(pH1Requests)
+	close(pH0VaultRequests)
+	close(pH1VaultRequests)
+	close(p4Requests)
+	close(pLossRequests)
+	close(pGradRequests)
 
 	close(s2Ingress)
 	close(s3_0_Ingress)
@@ -564,6 +813,10 @@ type trainingConfigExport struct {
 	MinCycles       int     `json:"min_cycles"`
 	ConvergenceEps  float64 `json:"convergence_eps"`
 	MaxGridSize     int     `json:"max_grid_size"`
+	MinGridSize     int     `json:"min_grid_size"`
+	LRScaleOnExtend float64 `json:"lr_scale_on_extend"`
+	ReduceThreshold float64 `json:"reduce_threshold"`
+	GridCooldown    int     `json:"grid_cooldown_cycles"`
 	TotalCycles     int     `json:"total_cycles"`
 	Converged       bool    `json:"converged"`
 }
@@ -581,6 +834,7 @@ func writeResultsOutputs(
 	trainMSEHistory []float64,
 	testMSEHistory []float64,
 	gridSizeHistory []int,
+	gridEventHistory []string,
 	hasTest bool,
 	learningRate float64,
 	pw00Reads chan WeightReadRequest,
@@ -598,7 +852,7 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
-		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, actualCycles, hasTest); err != nil {
+		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, actualCycles, hasTest); err != nil {
 			fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
 		}
 	}
@@ -624,6 +878,10 @@ func writeResultsOutputs(
 		MinCycles:       cfg.Training.MinCycles,
 		ConvergenceEps:  cfg.Training.ConvergenceEps,
 		MaxGridSize:     cfg.Splines.MaxGridSize,
+		MinGridSize:     cfg.Splines.MinGridSize,
+		LRScaleOnExtend: cfg.Splines.LRScaleOnExtend,
+		ReduceThreshold: cfg.Splines.ReduceThreshold,
+		GridCooldown:    cfg.Splines.GridCooldown,
 		TotalCycles:     actualCycles,
 		Converged:       converged,
 	}
@@ -635,7 +893,7 @@ func writeResultsOutputs(
 	}
 }
 
-func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, actualCycles int, hasTest bool) error {
+func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, actualCycles int, hasTest bool) error {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -643,7 +901,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	defer file.Close()
 
 	writer := csv.NewWriter(file)
-	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size"}); err != nil {
+	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event"}); err != nil {
 		return err
 	}
 
@@ -657,6 +915,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 			fmt.Sprintf("%.6f", trainMSEHistory[cycle]),
 			testMSE,
 			strconv.Itoa(gridSizeHistory[cycle]),
+			gridEventHistory[cycle],
 		}
 		if err := writer.Write(row); err != nil {
 			return err
@@ -691,13 +950,17 @@ func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, pw00Read
 		},
 	}
 
-	fmt.Printf("[EXPORT DEBUG] About to export weights:\n")
-	fmt.Printf("  w00: grid len=%d, weights len=%d\n", len(w00.Grid), len(w00.Weights))
-	fmt.Printf("  w01: grid len=%d, weights len=%d\n", len(w01.Grid), len(w01.Weights))
-	fmt.Printf("  w10: grid len=%d, weights len=%d\n", len(w10.Grid), len(w10.Weights))
-	fmt.Printf("  w11: grid len=%d, weights len=%d\n", len(w11.Grid), len(w11.Weights))
-	fmt.Printf("  w20: grid len=%d, weights len=%d\n", len(w20.Grid), len(w20.Weights))
-	fmt.Printf("  w21: grid len=%d, weights len=%d\n", len(w21.Grid), len(w21.Weights))
+	// Educational Comment for Beginner Go Programmers:
+	// Here we print a formatted, structured summary of the weight export to the console.
+	// fmt.Printf allows us to format a string using verbs like:
+	// - %d for printing integers (e.g. number of edges, grid size, order)
+	// - %.4f for printing float64 numbers with exactly 4 decimal places (e.g. domain boundaries)
+	// - %s for printing strings (e.g. file path)
+	// This helps developers visually inspect the model configuration directly on screen.
+	fmt.Printf("\n[Weights Export]\n")
+	fmt.Printf("  Layer 1: %d edges, grid=%d, order=%d\n", 4, finalGrid, splineOrder)
+	fmt.Printf("  Layer 2: %d edges, domain=[%.4f, %.4f]\n", 2, w20.MinX, w20.MaxX)
+	fmt.Printf("  Results written to: %s\n", path)
 
 	file, err := os.Create(path)
 	if err != nil {
@@ -726,6 +989,98 @@ func writeTrainingConfigJSON(path string, config trainingConfigExport) error {
 type csvRow struct {
 	X []float64
 	Y float64
+}
+
+// estimateHiddenRange estimates the hidden-layer input domain used by layer-2 edges.
+// With identity initialisation on layer-1, h0 and h1 are approximately x0 + x1.
+func estimateHiddenRange(rows []csvRow) (h0Min, h0Max, h1Min, h1Max float64) {
+	h0Min, h1Min = math.MaxFloat64, math.MaxFloat64
+	h0Max, h1Max = -math.MaxFloat64, -math.MaxFloat64
+
+	for _, row := range rows {
+		h0 := row.X[0] + row.X[1]
+		h1 := row.X[0] + row.X[1]
+
+		if h0 < h0Min {
+			h0Min = h0
+		}
+		if h0 > h0Max {
+			h0Max = h0
+		}
+		if h1 < h1Min {
+			h1Min = h1
+		}
+		if h1 > h1Max {
+			h1Max = h1
+		}
+	}
+
+	if len(rows) == 0 {
+		return 0.0, 1.0, 0.0, 1.0
+	}
+
+	return
+}
+
+type hiddenDomainDiagnostics struct {
+	h0Min      float64
+	h0Max      float64
+	h1Min      float64
+	h1Max      float64
+	h0DomainLo float64
+	h0DomainHi float64
+	h1DomainLo float64
+	h1DomainHi float64
+	h0OutPct   float64
+	h1OutPct   float64
+}
+
+func collectHiddenDomainDiagnostics(rows []csvRow, w00, w01, w10, w11, w20, w21 *SplineWeights) hiddenDomainDiagnostics {
+	d := hiddenDomainDiagnostics{}
+	if len(rows) == 0 {
+		return d
+	}
+
+	d.h0Min, d.h1Min = math.MaxFloat64, math.MaxFloat64
+	d.h0Max, d.h1Max = -math.MaxFloat64, -math.MaxFloat64
+	d.h0DomainLo = w20.Grid[w20.Order]
+	d.h0DomainHi = w20.Grid[len(w20.Grid)-w20.Order-1]
+	d.h1DomainLo = w21.Grid[w21.Order]
+	d.h1DomainHi = w21.Grid[len(w21.Grid)-w21.Order-1]
+
+	h0Out := 0
+	h1Out := 0
+
+	for _, row := range rows {
+		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
+			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
+		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
+			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
+
+		if h0 < d.h0Min {
+			d.h0Min = h0
+		}
+		if h0 > d.h0Max {
+			d.h0Max = h0
+		}
+		if h1 < d.h1Min {
+			d.h1Min = h1
+		}
+		if h1 > d.h1Max {
+			d.h1Max = h1
+		}
+
+		if h0 < d.h0DomainLo || h0 > d.h0DomainHi {
+			h0Out++
+		}
+		if h1 < d.h1DomainLo || h1 > d.h1DomainHi {
+			h1Out++
+		}
+	}
+
+	d.h0OutPct = 100 * float64(h0Out) / float64(len(rows))
+	d.h1OutPct = 100 * float64(h1Out) / float64(len(rows))
+	return d
 }
 
 // loadCSVRows reads the entire dataset into memory for verification.

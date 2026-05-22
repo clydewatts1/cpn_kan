@@ -1,7 +1,5 @@
 package main
 
-import "fmt"
-
 // P1_RawDataPlace is the active Actor managing our raw, unstamped data.
 // It listens to:
 // 1. ingress: Where T1 (CSV Loader) blindly pushes new raw tokens.
@@ -12,7 +10,12 @@ func P1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
 	// Only this Goroutine can touch this slice.
 	var vault []RawData
 
-	fmt.Println("[S1: Raw Data Place] Booted up and ready to hold raw vectors.")
+	// Educational Comment for Beginner Go Programmers:
+	// We use the package-level helper `logln` (defined in logging.go) instead of the standard `fmt.Println`.
+	// Since both logging.go and this file are part of `package main`, the function `logln` is directly
+	// accessible here. This helper checks if the global `verbose` setting is true before outputting
+	// messages, allowing us to silence component-level logging and reduce console output noise.
+	logln("[S1: Raw Data Place] Booted up and ready to hold raw vectors.")
 
 	for {
 		select {
@@ -24,13 +27,19 @@ func P1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
 				// We don't shut down S1 immediately, because there might still be 
 				// data in the vault waiting to be requested!
 				ingress = nil // Setting it to nil stops this 'case' from firing again
-				fmt.Println("[S1: Raw Data Place] Ingress closed. No more new data coming.")
+				
+				// Educational Comment for Beginner Go Programmers:
+				// We call `logln` to log channel closure only if verbose mode is enabled.
+				logln("[S1: Raw Data Place] Ingress closed. No more new data coming.")
 				continue
 			}
 			
 			// Store the new token at the end of our vault
 			vault = append(vault, newToken)
-			fmt.Printf("[S1: Raw Data Place] Stored new raw vector. Vault size: %d\n", len(vault))
+			
+			// Educational Comment for Beginner Go Programmers:
+			// We use `logf` (formatted print helper) here instead of `fmt.Printf`.
+			logf("[S1: Raw Data Place] Stored new raw vector. Vault size: %d\n", len(vault))
 
 		// EVENT B: A downstream Transition is asking for data
 		case req := <-requests:
@@ -38,7 +47,9 @@ func P1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
 				// The vault is empty. 
 				// We check if the ingress channel is also dead. If so, S1 is totally finished.
 				if ingress == nil {
-					fmt.Println("[S1: Raw Data Place] Vault empty and ingress closed. Shutting down.")
+					// Educational Comment for Beginner Go Programmers:
+					// Logging place shutdown conditionally with `logln` to avoid flooding the log.
+					logln("[S1: Raw Data Place] Vault empty and ingress closed. Shutting down.")
 					req.ReplyTo <- nil
 					return // Kills the Goroutine
 				}

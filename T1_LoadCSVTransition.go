@@ -14,7 +14,10 @@ import (
 // The arrow points IN to the channel, meaning this function can ONLY push data out.
 func T1_LoadCSVTransition(filename string, outPlace chan<- RawData) error {
 	
-	fmt.Printf("[T1: CSV Source] Opening file: %s\n", filename)
+	// Educational Comment for Beginner Go Programmers:
+	// Use the logf helper function to gate file loading prints.
+	logf("[T1: CSV Source] Opening file: %s\n", filename)
+
 
 	// 1. Open the file
 	// os.Open returns a pointer to the file, and an error if it fails (e.g., file doesn't exist)
@@ -31,7 +34,10 @@ func T1_LoadCSVTransition(filename string, outPlace chan<- RawData) error {
 	// 3. Create the CSV Reader
 	reader := csv.NewReader(file)
 
-	fmt.Println("[T1: CSV Source] Beginning data ingestion...")
+	// Educational Comment for Beginner Go Programmers:
+	// We use `logln` here to ensure ingestion status logging is conditional.
+	logln("[T1: CSV Source] Beginning data ingestion...")
+
 	rowCount := 0
 
 	// 4. The Infinite Loop (Line-by-Line processing)
@@ -91,6 +97,9 @@ func T1_LoadCSVTransition(filename string, outPlace chan<- RawData) error {
 		rowCount++
 	}
 
-	fmt.Printf("[T1: CSV Source] Ingestion complete. Loaded %d rows.\n", rowCount)
+	// Educational Comment for Beginner Go Programmers:
+	// logf avoids printing this summary print in non-verbose mode.
+	logf("[T1: CSV Source] Ingestion complete. Loaded %d rows.\n", rowCount)
+
 	return nil
 }

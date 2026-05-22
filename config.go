@@ -19,9 +19,16 @@ type NetworkConfig struct {
 }
 
 type SplineConfig struct {
-	GridSize    int `yaml:"grid_size"`
-	Order       int `yaml:"order"`
-	MaxGridSize int `yaml:"max_grid_size"`
+	GridSize        int     `yaml:"grid_size"`
+	Order           int     `yaml:"order"`
+	MaxGridSize     int     `yaml:"max_grid_size"`
+	MinGridSize     int     `yaml:"min_grid_size"`
+	LRScaleOnExtend float64 `yaml:"lr_scale_on_extend"`
+	ReduceThreshold float64 `yaml:"reduce_threshold"`
+	GridCooldown    int     `yaml:"grid_cooldown_cycles"`
+	// GridCooldownLegacy allows old or shorthand YAML using `grid_cooldown`.
+	// We copy it into GridCooldown during validation when grid_cooldown_cycles is absent.
+	GridCooldownLegacy int `yaml:"grid_cooldown"`
 }
 
 type TrainingConfig struct {
@@ -29,6 +36,15 @@ type TrainingConfig struct {
 	MaxCycles      int     `yaml:"max_cycles"`
 	MinCycles      int     `yaml:"min_cycles"`
 	ConvergenceEps float64 `yaml:"convergence_eps"`
+
+	// Verbose controls whether internal CPN place/transition token-level logs
+	// and startup initialization logs are printed to stdout.
+	//
+	// Educational Comment for Beginner Go Programmers:
+	// Go uses "struct tags" (enclosed in backticks, like `yaml:"verbose"`) to provide metadata
+	// for fields. Libraries like `gopkg.in/yaml.v3` read these tags during unmarshalling to map
+	// the YAML field names (which use snake_case) to Go struct fields (which use PascalCase).
+	Verbose bool `yaml:"verbose"`
 }
 
 type DataConfig struct {
@@ -51,14 +67,69 @@ type SupervisorConfig struct {
 	WindowSize int     `yaml:"window_size"`
 }
 
+// EdgeOverrideConfig holds optional per-edge overrides.
+// A nil pointer means "use the top-level default".
+// A non-nil pointer means "use this value for this edge only".
+type EdgeOverrideConfig struct {
+	GridSize     *int     `yaml:"grid_size"`
+	Order        *int     `yaml:"order"`
+	MaxGridSize  *int     `yaml:"max_grid_size"`
+	MinGridSize  *int     `yaml:"min_grid_size"`
+	LearningRate *float64 `yaml:"learning_rate"`
+}
+
+// ResolvedEdgeConfig is the fully merged runtime config for one edge.
+// main.go should consume this type rather than raw override pointers.
+type ResolvedEdgeConfig struct {
+	GridSize     int
+	Order        int
+	MaxGridSize  int
+	MinGridSize  int
+	LearningRate float64
+	EdgeID       string
+}
+
 type Config struct {
-	Blueprint  BlueprintConfig  `yaml:"blueprint"`
-	Network    NetworkConfig    `yaml:"network"`
-	Splines    SplineConfig     `yaml:"splines"`
-	Training   TrainingConfig   `yaml:"training"`
-	Data       DataConfig       `yaml:"data"`
-	Output     OutputConfig     `yaml:"output"`
-	Supervisor SupervisorConfig `yaml:"supervisor"`
+	Blueprint  BlueprintConfig               `yaml:"blueprint"`
+	Network    NetworkConfig                 `yaml:"network"`
+	Splines    SplineConfig                  `yaml:"splines"`
+	Training   TrainingConfig                `yaml:"training"`
+	Data       DataConfig                    `yaml:"data"`
+	Output     OutputConfig                  `yaml:"output"`
+	Supervisor SupervisorConfig              `yaml:"supervisor"`
+	Edges      map[string]EdgeOverrideConfig `yaml:"edges"`
+}
+
+// ResolveEdge merges top-level defaults with any per-edge override.
+func ResolveEdge(cfg *Config, edgeID string) ResolvedEdgeConfig {
+	resolved := ResolvedEdgeConfig{
+		GridSize:     cfg.Splines.GridSize,
+		Order:        cfg.Splines.Order,
+		MaxGridSize:  cfg.Splines.MaxGridSize,
+		MinGridSize:  cfg.Splines.MinGridSize,
+		LearningRate: cfg.Training.LearningRate,
+		EdgeID:       edgeID,
+	}
+
+	if override, ok := cfg.Edges[edgeID]; ok {
+		if override.GridSize != nil {
+			resolved.GridSize = *override.GridSize
+		}
+		if override.Order != nil {
+			resolved.Order = *override.Order
+		}
+		if override.MaxGridSize != nil {
+			resolved.MaxGridSize = *override.MaxGridSize
+		}
+		if override.MinGridSize != nil {
+			resolved.MinGridSize = *override.MinGridSize
+		}
+		if override.LearningRate != nil {
+			resolved.LearningRate = *override.LearningRate
+		}
+	}
+
+	return resolved
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -94,6 +165,57 @@ func validateConfig(cfg *Config) error {
 	if cfg.Splines.MaxGridSize < cfg.Splines.GridSize {
 		return fmt.Errorf("splines.max_grid_size (%d) must be >= grid_size (%d)", cfg.Splines.MaxGridSize, cfg.Splines.GridSize)
 	}
+	if cfg.Splines.MinGridSize < 1 {
+		cfg.Splines.MinGridSize = cfg.Splines.GridSize
+	}
+	if cfg.Splines.MinGridSize > cfg.Splines.GridSize {
+		return fmt.Errorf("splines.min_grid_size (%d) must be <= grid_size (%d)", cfg.Splines.MinGridSize, cfg.Splines.GridSize)
+	}
+	if cfg.Splines.LRScaleOnExtend <= 0 || cfg.Splines.LRScaleOnExtend >= 1 {
+		cfg.Splines.LRScaleOnExtend = 0.5
+	}
+	if cfg.Splines.ReduceThreshold <= 0 {
+		cfg.Splines.ReduceThreshold = 0.20
+	}
+	if cfg.Splines.GridCooldown < 1 && cfg.Splines.GridCooldownLegacy > 0 {
+		cfg.Splines.GridCooldown = cfg.Splines.GridCooldownLegacy
+	}
+	if cfg.Splines.GridCooldown < 1 {
+		cfg.Splines.GridCooldown = cfg.Training.MinCycles
+		if cfg.Splines.GridCooldown < 1 {
+			cfg.Splines.GridCooldown = 1
+		}
+	}
+	// Accept convergence_eps in either fractional form (0.01 = 1%) or
+	// percentage form (1.0 = 1%). This avoids subtle misconfiguration while
+	// keeping historical configs valid.
+	//
+	// Educational Comment for Beginner Go Programmers:
+	// In Go, structs are passed by reference using pointers (e.g., `cfg *Config`).
+	// This allows us to modify the fields of `cfg` in-place, and the changes
+	// will be reflected in the caller function (such as in main.go).
+	// Here, we check if the user specified the epsilon as a percentage (value >= 1.0).
+	// If so, we divide it by 100.0 to convert it into its fractional equivalent
+	// (for example, 1.0% becomes 0.01).
+	if cfg.Training.ConvergenceEps >= 1.0 {
+		cfg.Training.ConvergenceEps = cfg.Training.ConvergenceEps / 100.0
+	}
+
+	// We print the parsed value here to provide clear diagnostics at startup.
+	// "%.6f" formats the floating-point number with 6 decimal places.
+	// "%.2f%%" formats the percentage value with 2 decimal places followed by a literal '%' sign.
+	fmt.Printf("[Config] convergence_eps: %.6f (%.2f%%)\n",
+		cfg.Training.ConvergenceEps,
+		cfg.Training.ConvergenceEps*100)
+
+	// We perform a range check to ensure the resulting fractional epsilon is sensible.
+	// A convergence threshold must be strictly positive (greater than 0) and not too large
+	// (we limit it to 0.5, which represents a 50% relative improvement threshold).
+	// Returning a non-nil error from this function is the standard Go idiom for signaling failure.
+	if cfg.Training.ConvergenceEps <= 0 || cfg.Training.ConvergenceEps > 0.5 {
+		return fmt.Errorf("convergence_eps %.4f is out of range (0, 0.5] after parsing",
+			cfg.Training.ConvergenceEps)
+	}
 	if cfg.Training.LearningRate <= 0 {
 		return fmt.Errorf("training.learning_rate must be > 0, got %f", cfg.Training.LearningRate)
 	}
@@ -109,6 +231,33 @@ func validateConfig(cfg *Config) error {
 	if cfg.Blueprint.Name == "" {
 		return fmt.Errorf("blueprint.name must not be empty")
 	}
+
+	validEdgeIDs := map[string]bool{
+		"L1_00": true, "L1_01": true, "L1_10": true, "L1_11": true,
+		"L2_00": true, "L2_10": true,
+	}
+	for edgeID := range cfg.Edges {
+		if !validEdgeIDs[edgeID] {
+			return fmt.Errorf("edges: unknown edge ID %q - valid IDs are L1_00, L1_01, L1_10, L1_11, L2_00, L2_10", edgeID)
+		}
+		r := ResolveEdge(cfg, edgeID)
+		if r.GridSize < 1 {
+			return fmt.Errorf("edges.%s: resolved grid_size must be >= 1, got %d", edgeID, r.GridSize)
+		}
+		if r.Order < 1 {
+			return fmt.Errorf("edges.%s: resolved order must be >= 1, got %d", edgeID, r.Order)
+		}
+		if r.MaxGridSize < r.GridSize {
+			return fmt.Errorf("edges.%s: resolved max_grid_size (%d) must be >= grid_size (%d)", edgeID, r.MaxGridSize, r.GridSize)
+		}
+		if r.MinGridSize > r.GridSize {
+			return fmt.Errorf("edges.%s: resolved min_grid_size (%d) must be <= grid_size (%d)", edgeID, r.MinGridSize, r.GridSize)
+		}
+		if r.LearningRate <= 0 {
+			return fmt.Errorf("edges.%s: resolved learning_rate must be > 0, got %f", edgeID, r.LearningRate)
+		}
+	}
+
 	return nil
 }
 

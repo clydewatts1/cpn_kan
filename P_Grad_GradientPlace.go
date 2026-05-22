@@ -1,6 +1,5 @@
 package main
 
-import "fmt"
 
 // gradKey identifies one upstream gradient token by sample TraceID and hidden node.
 type gradKey struct {
@@ -21,25 +20,70 @@ type gradEntry struct {
 // - delete token when readCount reaches numConsumers
 func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan GradientRequest, numConsumers int) {
 	vault := make(map[gradKey]*gradEntry)
+	pending := make(map[gradKey][]GradientRequest)
 
-	fmt.Printf("[P_Grad: Gradient Place] Booted. numConsumers=%d\n", numConsumers)
+	// Educational Comment for Beginner Go Programmers:
+	// Use logf instead of fmt.Printf to make booting prints conditional.
+	logf("[P_Grad: Gradient Place] Booted. numConsumers=%d\n", numConsumers)
+
 
 	for {
+		if ingress == nil && requests == nil {
+			// Educational Comment for Beginner Go Programmers:
+			// logln avoids printing this shutdown log in non-verbose modes.
+			logln("[P_Grad: Gradient Place] Requests and ingress closed. Shutting down.")
+
+			return
+		}
+
 		select {
 		case token, ok := <-ingress:
 			if !ok {
-				fmt.Println("[P_Grad: Gradient Place] Ingress closed.")
+				for _, reqs := range pending {
+					for _, req := range reqs {
+						req.ReplyTo <- nil
+					}
+				}
+				pending = make(map[gradKey][]GradientRequest)
+				// Educational Comment for Beginner Go Programmers:
+				// Gate ingress status logging under logln.
+				logln("[P_Grad: Gradient Place] Ingress closed.")
+
 				return
 			}
 
 			k := gradKey{traceID: token.TraceID, hiddenIndex: token.HiddenIndex}
 			vault[k] = &gradEntry{token: token, readCount: 0}
 
-		case req := <-requests:
+			if waiting, exists := pending[k]; exists {
+				for _, req := range waiting {
+					entry, stillExists := vault[k]
+					if !stillExists {
+						break
+					}
+					tokenCopy := entry.token
+					req.ReplyTo <- &tokenCopy
+					entry.readCount++
+					if entry.readCount >= numConsumers {
+						delete(vault, k)
+					}
+				}
+				delete(pending, k)
+			}
+
+		case req, ok := <-requests:
+			if !ok {
+				requests = nil
+				// Educational Comment for Beginner Go Programmers:
+				// Gate requests status logging under logln.
+				logln("[P_Grad: Gradient Place] Requests closed.")
+
+				continue
+			}
 			k := gradKey{traceID: req.TraceID, hiddenIndex: req.HiddenIndex}
 			entry, exists := vault[k]
 			if !exists {
-				req.ReplyTo <- nil
+				pending[k] = append(pending[k], req)
 				continue
 			}
 

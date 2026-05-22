@@ -24,6 +24,10 @@ splines:
   grid_size: 5
   order: 3
   max_grid_size: 20
+  min_grid_size: 5
+  lr_scale_on_extend: 0.5
+  reduce_threshold: 0.40
+  grid_cooldown_cycles: 20
 
 # Training parameters
 # learning_rate  : gradient descent step size - scale with 1/n_samples for stability
@@ -32,9 +36,10 @@ splines:
 # convergence_eps: stop when per-cycle MSE improvement drops below this fraction (0.01 = 1%)
 training:
   learning_rate: 0.0003
-  max_cycles: 100
+  max_cycles: 600
   min_cycles: 5
   convergence_eps: 0.01
+  verbose: false
 
 # Data configuration
 # train    : path to training CSV - last column = target Y, all others = features X
@@ -70,3 +75,19 @@ supervisor:
   lr_min: 0.00001
   lr_max: 0.01
   window_size: 5
+
+# Per-edge spline overrides  (optional)
+# Format: edges.<EdgeID>.<field>: <value>
+# Valid edge IDs: L1_00, L1_01, L1_10, L1_11, L2_00, L2_10
+# Valid fields:   grid_size, order, max_grid_size, min_grid_size, learning_rate
+# Unspecified fields inherit from the top-level splines / training defaults.
+#
+# Example — give layer-2 edges a higher initial grid resolution:
+#   edges:
+#     L2_00:
+#       grid_size: 8
+#     L2_10:
+#       grid_size: 8
+#
+# Leave empty to use uniform defaults for all edges:
+edges: {}

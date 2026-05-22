@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"sync"
 	"sync/atomic"
 )
@@ -16,7 +15,10 @@ func T2_StamperTransition(s1Requests chan<- RawTokenRequest, s2Ingress chan<- En
 	// Create a private inbox for S1 to send us the raw data
 	myInbox := make(chan *RawData)
 
-	fmt.Println("[T2: Stamper] Worker started. Asking S1 for data...")
+	// Educational Comment for Beginner Go Programmers:
+	// Use logln instead of fmt.Println to gate worker startup logging.
+	logln("[T2: Stamper] Worker started. Asking S1 for data...")
+
 
 	// Infinite loop: Keep asking for data until S1 is completely empty
 	for {
@@ -30,7 +32,10 @@ func T2_StamperTransition(s1Requests chan<- RawTokenRequest, s2Ingress chan<- En
 		if token == nil {
 			// S1 told us it has no more data and is shutting down.
 			// We break the loop and finish our work.
-			fmt.Println("[T2: Stamper] S1 is empty. Shutting down worker.")
+			// Educational Comment for Beginner Go Programmers:
+			// logln avoids printing this shutdown message in non-verbose modes.
+			logln("[T2: Stamper] S1 is empty. Shutting down worker.")
+
 			break
 		}
 
@@ -45,7 +50,10 @@ func T2_StamperTransition(s1Requests chan<- RawTokenRequest, s2Ingress chan<- En
 			Y:              token.Y,
 		}
 
-		fmt.Printf("[T2: Stamper] Stamped TraceID: %d on vector %v\n", fatToken.TraceID, fatToken.X)
+		// Educational Comment for Beginner Go Programmers:
+		// Gate high-frequency token stamping print behind logf.
+		logf("[T2: Stamper] Stamped TraceID: %d on vector %v\n", fatToken.TraceID, fatToken.X)
+
 
 		// 6. Push the new Envelope into the next Place (S2)
 		s2Ingress <- fatToken

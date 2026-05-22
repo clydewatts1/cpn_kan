@@ -1,46 +1,43 @@
 package main
 
 import (
-	"fmt"
 	"sync"
-	"time"
 )
 
 // T5_SumTransition is the final node of the forward pass and the first node
 // of the backward pass. It:
-//   1. Pulls a completed AggregatedToken from P4 (both phi values present)
-//   2. Sums phi(X[0]) + phi(X[1]) to produce the scalar prediction
-//   3. Computes the error = TrueY - Prediction
-//   4. Pushes an ErrorToken to P_Loss for T6 to consume  ← Phase 2 addition
-//   5. Logs the result for inspection
+//  1. Pulls a completed AggregatedToken from P4 (both phi values present)
+//  2. Sums phi(X[0]) + phi(X[1]) to produce the scalar prediction
+//  3. Computes the error = TrueY - Prediction
+//  4. Pushes an ErrorToken to P_Loss for T6 to consume  ← Phase 2 addition
+//  5. Logs the result for inspection
 func T5_SumTransition(
-	p4Requests   chan<- AggregatedTokenRequest,
+	p4Requests chan<- AggregatedTokenRequest,
 	pLossIngress chan<- ErrorToken, // Phase 2: push error downstream
 	totalExpected int,
-	wg           *sync.WaitGroup,
+	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
 
 	myInbox := make(chan *AggregatedToken)
 	expectedID := uint64(1)
 
-	fmt.Println("[T5: Sum] Worker started. Waiting for completed tokens from P4...")
-	fmt.Println("[T5: Sum] -------------------------------------------------------")
+	// Educational Comment for Beginner Go Programmers:
+	// We replace standard console prints with the `logln` function from logging.go
+	// to make this logging conditional based on the 'verbose' configuration.
+	logln("[T5: Sum] Worker started. Waiting for completed tokens from P4...")
+	logln("[T5: Sum] -------------------------------------------------------")
+
 
 	for {
-		// Phase 1: peek P4
-		p4Requests <- AggregatedTokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: myInbox}
-		if peek := <-myInbox; peek == nil {
-			time.Sleep(5 * time.Millisecond)
-			continue
-		}
-
-		// Phase 2: consume P4
+		// Block until P4 has completed this TraceID, then consume it.
 		p4Requests <- AggregatedTokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: myInbox}
 		token := <-myInbox
 		if token == nil {
-			time.Sleep(5 * time.Millisecond)
-			continue
+			// Educational Comment for Beginner Go Programmers:
+			// Using `logln` prevents noisy shutdown logs when running in non-verbose mode.
+			logln("[T5: Sum] Received shutdown signal from P4.")
+			return
 		}
 
 		// Sum all activated features: prediction = phi(X[0]) + phi(X[1]) + ...
@@ -62,13 +59,17 @@ func T5_SumTransition(
 			TrueY:      trueY,
 		}
 
-		fmt.Printf("[T5: Sum] TraceID %d | Phi: %v | Prediction: %.6f | True Y: %.6f | Error: %.6f\n",
+		// Educational Comment for Beginner Go Programmers:
+		// `logf` formats this output just like `fmt.Printf` but respects the `verbose` flag.
+		logf("[T5: Sum] TraceID %d | Phi: %v | Prediction: %.6f | True Y: %.6f | Error: %.6f\n",
 			token.TraceID, token.Phi, prediction, trueY, errorVal)
 
 		expectedID++
 		if expectedID > uint64(totalExpected) {
-			fmt.Println("[T5: Sum] -------------------------------------------------------")
-			fmt.Println("[T5: Sum] All tokens processed. Forward pass complete.")
+			// Educational Comment for Beginner Go Programmers:
+			// Mutes the final completion logs of T5 if verbose mode is disabled.
+			logln("[T5: Sum] -------------------------------------------------------")
+			logln("[T5: Sum] All tokens processed. Forward pass complete.")
 			return
 		}
 	}

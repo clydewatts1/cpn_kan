@@ -1,6 +1,5 @@
 package main
 
-import "fmt"
 
 // P_W_SplineWeightPlace is the Actor that owns the learnable weights for one
 // KAN edge (one input feature's spline). It is the ONLY goroutine that can
@@ -22,21 +21,30 @@ func P_W_SplineWeightPlace(
 	reads <-chan WeightReadRequest,
 	updates <-chan WeightUpdateRequest,
 	extends <-chan GridExtendRequest,
+	reduces <-chan GridReduceRequest,
 ) {
 	// The current weights. Only this goroutine touches this variable.
 	current := SplineWeights{
 		Grid:    append([]float64{}, initial.Grid...),
 		Weights: append([]float64{}, initial.Weights...),
 		Order:   initial.Order,
+		MinX:    initial.MinX,
+		MaxX:    initial.MaxX,
 	}
 
-	fmt.Printf("[P_W%d: Weight Place] Booted. %d basis weights loaded (order %d).\n",
+	// Educational Comment for Beginner Go Programmers:
+	// Use logf instead of fmt.Printf to make booting prints conditional.
+	logf("[P_W%d: Weight Place] Booted. %d basis weights loaded (order %d).\n",
 		featureID, len(current.Weights), current.Order)
+
 
 	for {
 		// Exit cleanly when all three input channels are closed.
-		if reads == nil && updates == nil && extends == nil {
-			fmt.Printf("[P_W%d: Weight Place] All channels closed. Shutting down.\n", featureID)
+		if reads == nil && updates == nil && extends == nil && reduces == nil {
+			// Educational Comment for Beginner Go Programmers:
+			// logf avoids printing this shutdown log in non-verbose modes.
+			logf("[P_W%d: Weight Place] All channels closed. Shutting down.\n", featureID)
+
 			return
 		}
 
@@ -54,6 +62,8 @@ func P_W_SplineWeightPlace(
 				Grid:    append([]float64{}, current.Grid...),
 				Weights: append([]float64{}, current.Weights...),
 				Order:   current.Order,
+				MinX:    current.MinX,
+				MaxX:    current.MaxX,
 			}
 			req.ReplyTo <- &snapshot
 
@@ -65,7 +75,10 @@ func P_W_SplineWeightPlace(
 				continue
 			}
 			current.Weights = append([]float64{}, req.NewWeights...)
-			fmt.Printf("[P_W%d: Weight Place] Weights updated.\n", featureID)
+			// Educational Comment for Beginner Go Programmers:
+			// Gate this verbose weights update log under logf.
+			logf("[P_W%d: Weight Place] Weights updated.\n", featureID)
+
 			req.ReplyTo <- true
 
 		// EVENT C: Grid extension has been triggered.
@@ -78,57 +91,103 @@ func P_W_SplineWeightPlace(
 				continue
 			}
 
-			// Build the new extended knot grid.
-			newWeights := NewSplineWeights(req.NewGridSize, current.Order)
+			newSW := NewSplineWeights(req.NewGridSize, current.Order, current.MinX, current.MaxX)
 			oldNumBasis := len(current.Weights)
-			newNumBasis := len(newWeights.Weights)
+			newNumBasis := len(newSW.Weights)
 
-			fmt.Printf("[P_W%d: EXTEND DEBUG] NewGridSize=%d, oldNumBasis=%d, newNumBasis=%d, newWeights.Grid len=%d, newWeights.Weights len=%d\n",
-				featureID, req.NewGridSize, oldNumBasis, newNumBasis, len(newWeights.Grid), len(newWeights.Weights))
-
-			// Point interpolation: sample the old spline at newNumBasis evenly spaced points.
-			// For each new basis function i, evaluate the old spline at x_i = i / (newNumBasis - 1)
-			// and set the new weight to that value.
-			//
-			// This is a simplified least-squares fit that works well when the new grid is
-			// a refinement (double resolution) of the old grid.
+			grevillePoints := make([]float64, newNumBasis)
 			for i := 0; i < newNumBasis; i++ {
-				// Compute sample point x_i in [0,1].
-				var xi float64
-				if newNumBasis > 1 {
-					xi = float64(i) / float64(newNumBasis-1)
-				} else {
-					xi = 0.5
+				sum := 0.0
+				for k := 1; k <= current.Order; k++ {
+					sum += newSW.Grid[i+k]
 				}
-
-				// Evaluate the old spline at xi using Cox-de Boor recursion.
-				oldValue := EvaluateSpline(xi, current.Weights, current.Grid, current.Order)
-
-				// Set the new weight to the old spline value at this point.
-				newWeights.Weights[i] = oldValue
+				grevillePoints[i] = sum / float64(current.Order)
 			}
 
-			fmt.Printf("[P_W%d: INTERPOLATE DEBUG] After interpolation, newWeights.Weights len=%d, first few values: %v\n",
-				featureID, len(newWeights.Weights), newWeights.Weights[:min(3, len(newWeights.Weights))])
+			lo := current.Grid[current.Order]
+			hi := current.Grid[len(current.Grid)-current.Order-1]
+			for i, xi := range grevillePoints {
+				if xi < lo {
+					xi = lo
+				}
+				if xi > hi {
+					xi = hi
+				}
+				newSW.Weights[i] = EvaluateSpline(xi, current.Weights, current.Grid, current.Order)
+			}
 
-			// Replace current with the new finer-grid weights.
-			oldGridSize := current.Grid[len(current.Grid)-1] * float64(len(current.Grid)-1)
-			newGridSize := newWeights.Grid[len(newWeights.Grid)-1] * float64(len(newWeights.Grid)-1)
-			current = newWeights
+			current = newSW
 
-			fmt.Printf("[P_W%d: CURRENT UPDATE DEBUG] Current now has Grid len=%d, Weights len=%d\n",
-				featureID, len(current.Grid), len(current.Weights))
+			// Educational Comment for Beginner Go Programmers:
+			// Gated under logf to prevent noise during grid updates.
+			logf("[P_W%d] Grid extended: %d → %d basis weights\n",
+				featureID, oldNumBasis, newNumBasis)
 
-			fmt.Printf("[P_W%d] Grid extended: %.0f → %.0f intervals, %d → %d basis weights\n",
-				featureID, oldGridSize, newGridSize, oldNumBasis, newNumBasis)
 
 			// Send the new weights back so main.go can track the update.
 			snapshot := SplineWeights{
 				Grid:    append([]float64{}, current.Grid...),
 				Weights: append([]float64{}, current.Weights...),
 				Order:   current.Order,
+				MinX:    current.MinX,
+				MaxX:    current.MaxX,
 			}
 			req.ReplyTo <- snapshot
+
+		// EVENT D: Grid reduction has been triggered.
+		// We project onto a coarser grid using Greville collocation points.
+		case req, ok := <-reduces:
+			if !ok {
+				reduces = nil
+				continue
+			}
+
+			if req.NewGridSize < current.Order {
+				req.ReplyTo <- SplineWeights{
+					Grid:    append([]float64{}, current.Grid...),
+					Weights: append([]float64{}, current.Weights...),
+					Order:   current.Order,
+					MinX:    current.MinX,
+					MaxX:    current.MaxX,
+				}
+				continue
+			}
+
+			newSW := NewSplineWeights(req.NewGridSize, current.Order, current.MinX, current.MaxX)
+			newNumBasis := len(newSW.Weights)
+			lo := current.Grid[current.Order]
+			hi := current.Grid[len(current.Grid)-current.Order-1]
+
+			for i := 0; i < newNumBasis; i++ {
+				sum := 0.0
+				for k := 1; k <= current.Order; k++ {
+					sum += newSW.Grid[i+k]
+				}
+				xi := sum / float64(current.Order)
+				if xi < lo {
+					xi = lo
+				}
+				if xi > hi {
+					xi = hi
+				}
+				newSW.Weights[i] = EvaluateSpline(xi, current.Weights, current.Grid, current.Order)
+			}
+
+			oldSize := len(current.Weights)
+			current = newSW
+			// Educational Comment for Beginner Go Programmers:
+			// Gated under logf to prevent noise during grid updates.
+			logf("[P_W%d] Grid reduced: %d → %d basis weights\n",
+				featureID, oldSize, len(current.Weights))
+
+
+			req.ReplyTo <- SplineWeights{
+				Grid:    append([]float64{}, current.Grid...),
+				Weights: append([]float64{}, current.Weights...),
+				Order:   current.Order,
+				MinX:    current.MinX,
+				MaxX:    current.MaxX,
+			}
 		}
 	}
 }

@@ -1,7 +1,5 @@
 package main
 
-import "fmt"
-
 // activatedPair holds the two B-spline outputs for a single TraceID.
 // P4's job is to collect one phi(x1) and one phi(x2) before releasing them.
 //
@@ -53,17 +51,36 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 	// ready holds fully assembled tokens — both features arrived, waiting for T5.
 	// Key = TraceID
 	ready := make(map[uint64]AggregatedToken)
+	pendingRequests := make(map[uint64][]AggregatedTokenRequest)
 
-	fmt.Println("[P4: Aggregation Place] Booted up. Waiting for activated features...")
+	// Educational Comment for Beginner Go Programmers:
+	// We use the `logln` helper instead of `fmt.Println` to gate place startup logs.
+	logln("[P4: Aggregation Place] Booted up. Waiting for activated features...")
 
 	for {
+		if ingress == nil && requests == nil {
+			// Educational Comment for Beginner Go Programmers:
+			// Replacing `fmt.Println` with `logln` to gate shutdown details.
+			logln("[P4: Aggregation Place] Requests and ingress closed. Shutting down.")
+			return
+		}
+
 		select {
 
 		// EVENT A: A T4 worker pushes an activated feature token in.
 		case token, ok := <-ingress:
 			if !ok {
+				for _, reqs := range pendingRequests {
+					for _, req := range reqs {
+						req.ReplyTo <- nil
+					}
+				}
+				pendingRequests = make(map[uint64][]AggregatedTokenRequest)
 				ingress = nil // No more activated features coming in.
-				fmt.Println("[P4: Aggregation Place] Ingress closed.")
+				
+				// Educational Comment for Beginner Go Programmers:
+				// Conditional log helper.
+				logln("[P4: Aggregation Place] Ingress closed.")
 				continue
 			}
 
@@ -86,7 +103,9 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 			// Store this feature's activated value
 			pair.values[featureIdx] = activatedVal
 
-			fmt.Printf("[P4: Aggregation Place] TraceID %d — received feature [%d] = %.6f. Have %d/%d features.\n",
+			// Educational Comment for Beginner Go Programmers:
+			// Replacing `fmt.Printf` with `logf` to conditionalize token-level receipt logs.
+			logf("[P4: Aggregation Place] TraceID %d — received feature [%d] = %.6f. Have %d/%d features.\n",
 				traceID, featureIdx, activatedVal, len(pair.values), numFeatures)
 
 			// Check if ALL features for this TraceID have now arrived
@@ -105,16 +124,40 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 				}
 				delete(pending, traceID)
 
-				fmt.Printf("[P4: Aggregation Place] TraceID %d is COMPLETE. Phi: %v — ready for T5.\n",
+				// Educational Comment for Beginner Go Programmers:
+				// Replacing token completeness print with conditional `logf`.
+				logf("[P4: Aggregation Place] TraceID %d is COMPLETE. Phi: %v — ready for T5.\n",
 					traceID, phi)
+
+				if waiting, exists := pendingRequests[traceID]; exists {
+					for _, req := range waiting {
+						tok, tokExists := ready[traceID]
+						if !tokExists {
+							break
+						}
+						tokCopy := tok
+						req.ReplyTo <- &tokCopy
+						if !req.PeekOnly {
+							delete(ready, traceID)
+						}
+					}
+					delete(pendingRequests, traceID)
+				}
 			}
 
 		// EVENT B: T5 asks for a completed token.
-		case req := <-requests:
+		case req, ok := <-requests:
+			if !ok {
+				requests = nil
+				
+				// Educational Comment for Beginner Go Programmers:
+				// Conditional log helper.
+				logln("[P4: Aggregation Place] Requests closed.")
+				continue
+			}
 			token, exists := ready[req.TraceID]
 			if !exists {
-				// Not ready yet — either still waiting for a feature or hasn't started arriving.
-				req.ReplyTo <- nil
+				pendingRequests[req.TraceID] = append(pendingRequests[req.TraceID], req)
 				continue
 			}
 
@@ -127,7 +170,10 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 				tokenCopy := token
 				req.ReplyTo <- &tokenCopy
 				delete(ready, req.TraceID)
-				fmt.Printf("[P4: Aggregation Place] Extracted and removed TraceID %d.\n", req.TraceID)
+				
+				// Educational Comment for Beginner Go Programmers:
+				// Replacing extraction logs with conditional `logf`.
+				logf("[P4: Aggregation Place] Extracted and removed TraceID %d.\n", req.TraceID)
 			}
 		}
 	}
