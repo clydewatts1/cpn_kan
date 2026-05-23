@@ -108,13 +108,43 @@ go run . --config f8_compositional_2_1.yaml --data data_two_train.csv --test dat
 ./cpn_kan.exe --config network_config.yaml -d data_single.csv
 ```
 
+## Running Tests
+The KAN-CPN engine includes a comprehensive, standard-library-only test suite covering both mathematical core logic and asynchronous Colored Petri Net execution.
+
+### Test Categories
+1. **B-Spline Mathematical Logic Unit Tests** ([spline_math_test.go](file:///c:/KANCPN/cpn_kan/spline_math_test.go)):
+   - Cox-de Boor recursion base cases (order $k=1$) and recursive cases (order $k=3$) within [basisFunction](file:///c:/KANCPN/cpn_kan/spline_math.go#L51).
+   - Validation of the partition of unity property (sum of basis functions equals $1.0$).
+   - B-Spline curve evaluation via [EvaluateSpline](file:///c:/KANCPN/cpn_kan/spline_math.go#L36).
+   - Vector dimensionality, grid spacing, knot monotonicity, and Greville Abscissae approximations during B-Spline weight initialization with [NewSplineWeights](file:///c:/KANCPN/cpn_kan/spline_math.go#L12).
+   - Identity-initialization checks on the domains $[0, 1]$ and $[-1, 1]$.
+
+2. **Concurrency & CPN Actor Message-Passing Tests** ([core_structures_test.go](file:///c:/KANCPN/cpn_kan/core_structures_test.go)):
+   - **Two-Phase Commit Protocol:** Checks that peeking on a [TokenRequest](file:///c:/KANCPN/cpn_kan/core_structures.go#L54) does not consume the token, while non-peeking requests correctly remove it from the Place's vault.
+   - **Concurrency and Deadlock Checks:** Validates multi-goroutine concurrent reads on [WeightReadRequest](file:///c:/KANCPN/cpn_kan/core_structures.go#L91) and asynchronous writes on [WeightUpdateRequest](file:///c:/KANCPN/cpn_kan/core_structures.go#L98).
+   - **Transition Math Integration:** Verifies that transition T5 (`T5_SumTransition.go`) correctly accumulates outputs, computes predictions, forwards error gradients downstream, and terminates gracefully upon receiving `nil` tokens.
+
+### How to Run Tests
+To run all tests in the workspace with verbose output and fresh execution state (disabling caching):
+```bash
+go test -v -count=1 .
+```
+
+> [!IMPORTANT]
+> The Go race detector (`-race` flag) is excluded from the default test command. Because the race detector requires CGO, running with `-race` will fail in environments where `gcc` is not configured on the system `PATH` (such as standard Windows development environments).
+
+> [!NOTE]
+> Under identity-initialization ([NewSplineWeights](file:///c:/KANCPN/cpn_kan/spline_math.go#L12)), the generated B-spline uses an open, non-clamped uniform knot vector. Consequently, the initialized spline evaluates to $\phi(x) = x + \text{offset}/2$, where $\text{offset} = 1 / \text{gridSize}$. For example, with `gridSize = 5` (offset = $0.2$) on the domain $[0, 1]$, the function evaluates to $x + 0.1$. This is a mathematically correct and verified property of open knot vectors under identity spline construction.
+
 ## Project Structure
 ```text
 cpn_kan/
 ├── main.go                     # Entry point, initializes Goroutines, channels, and training loop
 ├── config.go                   # YAML configuration parser and validation
 ├── core_structures.go          # Token definitions (Envelopes, RawData, TraceID)
+├── core_structures_test.go     # Concurrency & message-passing integration tests
 ├── spline_math.go              # Mathematical core for B-Spline computation
+├── spline_math_test.go         # Table-driven unit tests for B-spline calculations
 ├── P_*.go                      # CPN Places (State Managers: Vault, SplineWeight, Gradient)
 ├── S_*.go                      # CPN Smart Places (Shared Feature, Test Data)
 ├── T_*.go                      # CPN Transitions (Stateless Workers: Splitter, Sum, Stamper)
