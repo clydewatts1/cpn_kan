@@ -573,6 +573,8 @@ func main() {
 		outputPrefix,
 		dataFilename,
 		cfg.Data.Test,
+		rows,
+		testRows,
 		totalRows,
 		initialGridSize,
 		finalGrid,
@@ -826,6 +828,8 @@ func writeResultsOutputs(
 	prefix string,
 	dataset string,
 	testDataset string,
+	rows []csvRow,
+	testRows []csvRow,
 	totalRows int,
 	initialGridSize int,
 	finalGridSize int,
@@ -850,6 +854,17 @@ func writeResultsOutputs(
 		return
 	}
 
+	// Educational Comment for Beginner Go Programmers:
+	// We query the final weight snapshots from each edge actor (P_W place goroutine) once here.
+	// This reduces overhead from repeated channel requests and ensures all export formats
+	// share the exact same snapshot, even as background state transitions complete.
+	w00 := readWeightSnapshot(pw00Reads)
+	w01 := readWeightSnapshot(pw01Reads)
+	w10 := readWeightSnapshot(pw10Reads)
+	w11 := readWeightSnapshot(pw11Reads)
+	w20 := readWeightSnapshot(pw20Reads)
+	w21 := readWeightSnapshot(pw21Reads)
+
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
 		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, actualCycles, hasTest); err != nil {
@@ -859,8 +874,22 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveWeights {
 		finalWeightsPath := resultPath(resultsDir, prefix, "final_weights.json")
-		if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads); err != nil {
+		if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, w00, w01, w10, w11, w20, w21); err != nil {
 			fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+		}
+	}
+
+	if cfg.Output.SaveTest && hasTest && len(testRows) > 0 {
+		testPredPath := resultPath(resultsDir, prefix, "test_predictions.csv")
+		if err := writePredictionsCSV(testPredPath, testRows, w00, w01, w10, w11, w20, w21); err != nil {
+			fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+		}
+	}
+
+	if cfg.Output.SaveTrain && len(rows) > 0 {
+		trainPredPath := resultPath(resultsDir, prefix, "train_predictions.csv")
+		if err := writePredictionsCSV(trainPredPath, rows, w00, w01, w10, w11, w20, w21); err != nil {
+			fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
 		}
 	}
 
@@ -926,17 +955,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	return writer.Error()
 }
 
-func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, pw00Reads, pw01Reads, pw10Reads, pw11Reads, pw20Reads, pw21Reads chan WeightReadRequest) error {
-	// Read fresh weight snapshots from all P_W goroutines at export time.
-	// The P_W goroutines are still running and contain the current post-extension state.
-	// This ensures we capture weights with finalGridSize + order basis values (23 for gridSize=20, order=3).
-	w00 := readWeightSnapshot(pw00Reads)
-	w01 := readWeightSnapshot(pw01Reads)
-	w10 := readWeightSnapshot(pw10Reads)
-	w11 := readWeightSnapshot(pw11Reads)
-	w20 := readWeightSnapshot(pw20Reads)
-	w21 := readWeightSnapshot(pw21Reads)
-
+func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, w00, w01, w10, w11, w20, w21 *SplineWeights) error {
 	payload := finalWeightsExport{
 		GridSize: finalGrid,
 		Order:    splineOrder,
@@ -971,6 +990,56 @@ func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, pw00Read
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(payload)
+}
+
+// writePredictionsCSV evaluates the final 2-2-1 KAN model predictions for the provided dataset rows
+// and writes them into a CSV file.
+//
+// Educational Comment for Beginner Go Programmers:
+// - Pointers (*SplineWeights) are passed to avoid copying structure data, improving execution speed.
+// - CSV writing in Go uses the standard "encoding/csv" package. We call Flush() at the end to make sure
+//   all written lines are flushed from memory buffers to the physical file on disk.
+func writePredictionsCSV(
+	path string,
+	rows []csvRow,
+	w00, w01, w10, w11, w20, w21 *SplineWeights,
+) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("failed to create predictions file: %w", err)
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	if err := writer.Write([]string{"x0", "x1", "y_actual", "y_predicted"}); err != nil {
+		return fmt.Errorf("failed to write predictions CSV header: %w", err)
+	}
+
+	for _, row := range rows {
+		// Layer 1 hidden node activations
+		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
+			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
+		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
+			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
+
+		// Layer 2 output node prediction
+		pred := EvaluateSpline(h0, w20.Weights, w20.Grid, w20.Order) +
+			EvaluateSpline(h1, w21.Weights, w21.Grid, w21.Order)
+
+		record := []string{
+			fmt.Sprintf("%.6f", row.X[0]),
+			fmt.Sprintf("%.6f", row.X[1]),
+			fmt.Sprintf("%.6f", row.Y),
+			fmt.Sprintf("%.6f", pred),
+		}
+
+		if err := writer.Write(record); err != nil {
+			return fmt.Errorf("failed to write predictions CSV row: %w", err)
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
 }
 
 func writeTrainingConfigJSON(path string, config trainingConfigExport) error {

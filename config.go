@@ -57,6 +57,11 @@ type OutputConfig struct {
 	ResultsDir  string `yaml:"results_dir"`
 	SaveWeights bool   `yaml:"save_weights"`
 	SaveHistory bool   `yaml:"save_history"`
+	// Educational Comment for Beginner Go Programmers:
+	// We add SaveTest and SaveTrain booleans to configure whether predictions for
+	// test and train sets are written to CSV files at the end of training.
+	SaveTest    bool   `yaml:"save_test"`
+	SaveTrain   bool   `yaml:"save_train"`
 	Prefix      string `yaml:"prefix"`
 }
 
@@ -137,7 +142,16 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read config file %q: %w\nHint: create network_config.yaml in the project root or use --config <path>", path, err)
 	}
-	var cfg Config
+	// Educational Comment for Beginner Go Programmers:
+	// In Go, struct fields default to their zero values (e.g. false for booleans).
+	// Since we want `save_test` and `save_train` to default to `true` if they are not
+	// specified in the YAML configuration file, we initialize the struct fields to `true`
+	// before calling `yaml.Unmarshal`. If the user specifies `save_test: false` in their
+	// YAML file, the unmarshaller will overwrite the default `true` with `false`.
+	cfg := Config{}
+	cfg.Output.SaveTest = true
+	cfg.Output.SaveTrain = true
+
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid YAML in %q: %w", path, err)
 	}

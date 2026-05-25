@@ -161,3 +161,23 @@ cpn_kan/
 
 ## License
 This project is licensed under the Apache License, Version 2.0. See the [LICENSE.md](LICENSE.md) file for the full license text.
+
+
+### Running Sample Blueprints
+
+These are a number of sample data sets in the `data` folder that can be used to test the KAN-CPN engine.
+
+The blueprints are defined in a YAML file that specifies the network architecture and training parameters.  Use the --config flag to specify the blueprint file.  use the -d flag to specify the data file.
+```shell
+go run . --config f1_additive_2_1.yaml
+go run . --config f2_multiply_2_1.yaml
+go run . --config f3_quadratic_add_2_1.yaml
+go run . --config f4_trig_add_2_1.yaml
+go run . --config f5_trig_mult_2_1.yaml
+go run . --config f6_rational_2_1.yaml
+go run . --config f7_exp_log_2_1.yaml
+go run . --config f8_composite_2_1.yaml
+go run . --config f9_high_freq_2_1.yaml
+go run . --config f10_gaussian_ripple_2_1.yaml
+
+```

@@ -9,7 +9,7 @@ network:
 splines:
   grid_size: 5
   order: 3
-  max_grid_size: 20
+  max_grid_size: 5
   min_grid_size: 5
   lr_scale_on_extend: 0.5
   reduce_threshold: 0.40
@@ -31,6 +31,8 @@ output:
   results_dir: results
   save_weights: true
   save_history: true
+  save_test: true
+  save_train: true
   prefix: default
 
 supervisor:

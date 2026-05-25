@@ -63,6 +63,8 @@ output:
   results_dir: results
   save_weights: true
   save_history: true
+  save_test: true
+  save_train: true
   prefix: default
 
 # Supervisor configuration
