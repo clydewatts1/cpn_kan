@@ -17,6 +17,9 @@ type BlueprintConfig struct {
 
 type NetworkConfig struct {
 	Layers []int `yaml:"layers"`
+	// Shape is an alias for Layers, allowing developers to define the network structure
+	// using either name in their YAML blueprints.
+	Shape  []int `yaml:"shape"`
 }
 
 type SplineConfig struct {
@@ -46,12 +49,20 @@ type TrainingConfig struct {
 	// for fields. Libraries like `gopkg.in/yaml.v3` read these tags during unmarshalling to map
 	// the YAML field names (which use snake_case) to Go struct fields (which use PascalCase).
 	Verbose bool `yaml:"verbose"`
+
+	// BatchSize specifies the size of micro-batches used in the ingestion pipeline.
+	//
+	// Educational Comment for Beginner Go Programmers:
+	// Adding this field allows us to dynamically tune batch size via the YAML configuration file.
+	// Struct tag `yaml:"batch_size"` maps the snake_case YAML parameter to our PascalCase Go field.
+	BatchSize int `yaml:"batch_size"`
 }
 
 type DataConfig struct {
-	Train     string `yaml:"train"`
-	Test      string `yaml:"test"`
-	Normalise bool   `yaml:"normalise"`
+	Train          string `yaml:"train"`
+	Test           string `yaml:"test"`
+	Normalise      bool   `yaml:"normalise"`
+	TargetColIndex int    `yaml:"target_col_index"`
 }
 
 type OutputConfig struct {
@@ -167,6 +178,7 @@ func LoadConfig(path string) (*Config, error) {
 	cfg := Config{}
 	cfg.Output.SaveTest = true
 	cfg.Output.SaveTrain = true
+	cfg.Data.TargetColIndex = -1 // Default to -1 (last column)
 
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid YAML in %q: %w", path, err)
@@ -178,6 +190,19 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func validateConfig(cfg *Config) error {
+	// Educational Comment for Beginner Go Programmers:
+	// Here we synchronize the `Shape` and `Layers` fields. If a user defines `shape: [2, 5, 10, 1]` in YAML,
+	// `cfg.Network.Shape` is populated, but `cfg.Network.Layers` remains empty (nil).
+	// To make them completely interchangeable and prevent nil pointer errors downstream, we detect
+	// which slice was loaded and assign its values to the other field.
+	// In Go, assigning one slice to another copy-assigns the slice descriptor (pointer, length, capacity),
+	// meaning both variables will reference the exact same underlying memory buffer.
+	if len(cfg.Network.Shape) > 0 {
+		cfg.Network.Layers = cfg.Network.Shape
+	} else if len(cfg.Network.Layers) > 0 {
+		cfg.Network.Shape = cfg.Network.Layers
+	}
+
 	if cfg.Blueprint.Mode == "" {
 		cfg.Blueprint.Mode = "bspline"
 	}
@@ -256,6 +281,12 @@ func validateConfig(cfg *Config) error {
 	if cfg.Training.LearningRate <= 0 {
 		return fmt.Errorf("training.learning_rate must be > 0, got %f", cfg.Training.LearningRate)
 	}
+	// Educational Comment for Beginner Go Programmers:
+	// In Go, struct integer fields default to 0 if not defined in the YAML file.
+	// We check for zero or negative values here and fallback to a default batch size of 256.
+	if cfg.Training.BatchSize <= 0 {
+		cfg.Training.BatchSize = 256
+	}
 	if cfg.Training.MaxCycles < cfg.Training.MinCycles {
 		return fmt.Errorf("training.max_cycles (%d) must be >= min_cycles (%d)", cfg.Training.MaxCycles, cfg.Training.MinCycles)
 	}
@@ -269,13 +300,35 @@ func validateConfig(cfg *Config) error {
 		return fmt.Errorf("blueprint.name must not be empty")
 	}
 
-	validEdgeIDs := map[string]bool{
-		"L1_00": true, "L1_01": true, "L1_10": true, "L1_11": true,
-		"L2_00": true, "L2_10": true,
+	// Educational Comment for Beginner Go Programmers:
+	// Instead of hardcoding the valid edge IDs (which only works for a 2-2-1 network),
+	// we dynamically construct the set of valid edge IDs based on the network architecture shape.
+	// In a KAN, for each layer `l` mapping `inDim` nodes to `outDim` nodes, the edge connecting
+	// input node `i` to output node `j` has the ID string "L{l+1}_{i}{j}".
+	// We store these valid IDs in a map (acting as a set for O(1) lookup efficiency).
+	validEdgeIDs := make(map[string]bool)
+	for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+		inDim := cfg.Network.Layers[l]
+		outDim := cfg.Network.Layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				validEdgeIDs[edgeID] = true
+			}
+		}
 	}
+
 	for edgeID := range cfg.Edges {
 		if !validEdgeIDs[edgeID] {
-			return fmt.Errorf("edges: unknown edge ID %q - valid IDs are L1_00, L1_01, L1_10, L1_11, L2_00, L2_10", edgeID)
+			// Educational Comment for Beginner Go Programmers:
+			// If a user provides an override for an edge that does not exist in the dynamic shape,
+			// we fail validation and return a clear error. We build a slice of valid edge IDs
+			// to print inside the error message for better diagnostic visibility.
+			var validList []string
+			for k := range validEdgeIDs {
+				validList = append(validList, k)
+			}
+			return fmt.Errorf("edges: unknown edge ID %q - valid IDs for this shape are %v", edgeID, validList)
 		}
 		r := ResolveEdge(cfg, edgeID)
 		if r.GridSize < 1 {

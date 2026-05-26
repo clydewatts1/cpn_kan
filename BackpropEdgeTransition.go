@@ -24,7 +24,8 @@ import "sync"
 // - inputIndex selects which original feature x_i to use from S10.
 type BackpropEdgeTransition struct {
 	inputIndex   int
-	hiddenIndex  int
+	srcNodeIndex int
+	dstNodeIndex int
 	label        string
 	learningRate float64
 	order        int
@@ -34,17 +35,18 @@ type BackpropEdgeTransition struct {
 // NewBackpropEdgeTransition captures the immutable routing metadata for one
 // edge and the mutable training parameters that belong to the worker.
 func NewBackpropEdgeTransition(
-	inputIndex, hiddenIndex int,
+	inputIndex, srcNodeIndex, dstNodeIndex int,
 	label string,
 	learningRate float64,
 	gridSize, order int,
 ) *BackpropEdgeTransition {
-	logf("[%s: Backprop Edge] Initialised. inputIndex=%d hiddenIndex=%d lr=%.6f grid=%d order=%d\n",
-		label, inputIndex, hiddenIndex, learningRate, gridSize, order)
+	logf("[%s: Backprop Edge] Initialised. inputIndex=%d srcNodeIndex=%d dstNodeIndex=%d lr=%.6f grid=%d order=%d\n",
+		label, inputIndex, srcNodeIndex, dstNodeIndex, learningRate, gridSize, order)
 
 	return &BackpropEdgeTransition{
 		inputIndex:   inputIndex,
-		hiddenIndex:  hiddenIndex,
+		srcNodeIndex: srcNodeIndex,
+		dstNodeIndex: dstNodeIndex,
 		label:        label,
 		learningRate: learningRate,
 		order:        order,
@@ -99,7 +101,7 @@ func (b *BackpropEdgeTransition) Run(
 		} else {
 			pGradRequests <- GradientRequest{
 				TraceID:     expectedID,
-				HiddenIndex: b.hiddenIndex,
+				HiddenIndex: b.dstNodeIndex,
 				PeekOnly:    true,
 				ReplyTo:     gradInbox,
 			}
@@ -146,7 +148,7 @@ func (b *BackpropEdgeTransition) Run(
 		if gradIngress != nil {
 			gradIngress <- GradientToken{
 				TraceID:      expectedID,
-				HiddenIndex:  b.hiddenIndex,
+				HiddenIndex:  b.srcNodeIndex,
 				UpstreamGrad: errVal * weightedBasisSum,
 			}
 		}

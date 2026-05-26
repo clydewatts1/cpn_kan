@@ -34,11 +34,13 @@ splines:
 # max_cycles     : hard cap on training cycles regardless of convergence
 # min_cycles     : always run at least this many cycles before checking convergence
 # convergence_eps: stop when per-cycle MSE improvement drops below this fraction (0.01 = 1%)
+# batch_size      : size of micro-batches loaded from CSV during training (default: 256)
 training:
   learning_rate: 0.0003
   max_cycles: 600
   min_cycles: 5
   convergence_eps: 0.01
+  batch_size: 20
   verbose: false
 
 # Data configuration

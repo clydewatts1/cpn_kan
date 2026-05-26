@@ -21,6 +21,7 @@ training:
   max_cycles: 100
   min_cycles: 5
   convergence_eps: 0.01
+  batch_size: 20
 
 data:
   train: data/data_f8_compositional_2_1_train.csv

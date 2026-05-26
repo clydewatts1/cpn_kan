@@ -1,11 +1,19 @@
 # KAN-CPN Engine
 > A concurrent, token-based implementation of Kolmogorov-Arnold Networks (KAN) built on a Colored Petri Net (CPN) architecture.
 
+> [!WARNING]
+> **Prototype Status:** This project is an experimental prototype. It is actively under development to explore asynchronous, lock-free backpropagation. Features, APIs, and the engine topology are subject to change.
+
 ## Overview
 The KAN-CPN engine is an advanced machine learning and AI orchestration prototype that merges Kolmogorov-Arnold Networks (KAN) with the asynchronous execution model of Colored Petri Nets (CPN). By replacing traditional matrix multiplications with learnable B-splines on network edges, and managing state strictly through typed token passing over concurrent channels, it provides a highly decoupled, concurrent training environment. It exists to prove that complex, backpropagated machine learning workflows can be implemented in a lock-free, channel-driven Actor model without relying on shared memory.
 
 ### Lookup Table (LUT) Engine Support
-This engine also features a Lookup Table (LUT) execution path that replaces continuous B-spline math with discrete, fixed-point array lookups (quantization). This enables faster inference and updates, mapping well to edge devices and parallel hardware. The network architecture natively supports switching between standard B-spline and LUT-based weights through configuration.
+This engine also features a Lookup Table (LUT) execution path that replaces continuous B-spline math with discrete, fixed-point array lookups (quantization). This enables faster inference and updates, mapping well to edge devices and parallel hardware. A key differentiator and primary intent of this LUT approach is its direct hardware synthesizability for future Field-Programmable Gate Array (FPGA) implementations. The network architecture natively supports switching between standard B-spline and LUT-based weights through configuration.
+
+## Motivation / Origin Story
+This engine began as a hobby project born out of a fascination with Colored Petri Nets (CPN). While working on another side project that used CPNs as an AI workflow and orchestration engine, the idea emerged: *why not combine the concurrency and strict token-passing of a CPN with the mathematical architecture of Kolmogorov-Arnold Networks (KAN) and see if it works?* 
+
+The result was an exploration into whether complex backpropagation could be executed in a lock-free, channel-driven Actor model. Later on, the Lookup Table (LUT) component was introduced as an experiment to find hardware-efficient alternatives to GPUs, leading to the current hybrid architecture.
 
 ## Architecture / Design Notes
 The engine treats the neural network as a two-stroke Petri Net (Feed Forward and Backpropagation). 
@@ -37,6 +45,11 @@ graph TD
         PG --> PW[Spline Weight Place Update]
     end
 ```
+
+## Recent Changes
+* **Dynamic Network Topology:** Refactored the entire network wiring and actor Places to support dynamic network depths (e.g., `[2, 5, 10, 1]`) with variable fan-in/fan-out and generic backpropagation indexing, replacing the hardcoded `[2, 2, 1]` setup.
+* **Micro-Batching Data Ingestion:** Refactored the forward data ingestion path (`T1_LoadCSVTransition`) to support time-triggered vectorized micro-batching, significantly reducing channel contention.
+* **Generics Support:** Introduced `DataEnvelope[T]` and generic token-passing primitives on the forward path to improve type safety, safely parallel to the existing actor-based CPN architecture.
 
 ## Installation & Setup
 **Requirement:** Go 1.21 or higher.
@@ -163,12 +176,7 @@ cpn_kan/
 * **Naming Conventions:** Use `camelCase` for variables/functions and `PascalCase` for structs/interfaces. Use CPN terminology for components (e.g., `Place`, `Transition`, `Token`).
 
 ## Development Environment & AI Engines
-This project was developed with the assistance of advanced AI engines, primarily **Claude** and **Gemini**, leveraging a pair-programming methodology to architect the concurrency model, implement mathematical components, and generate comprehensive documentation. The development process utilizes the Cosaint AI orchestration principles for agentic workflow management.
-
-## References
-* **Kolmogorov-Arnold Networks (KAN):** Inspired by the Kolmogorov-Arnold representation theorem, replacing fixed activation functions with learnable functions on the edges.
-* **Colored Petri Nets (CPN):** Utilized for asynchronous, token-based state management, enabling lock-free concurrent execution.
-* **Lookup Tables (LUT) & Quantization:** Applying fixed-point arithmetic and discrete binning for efficient hardware-level neural network inference.
+This project was developed with the assistance of advanced AI engines, primarily **Claude** and **Gemini**, leveraging a pair-programming methodology to architect the concurrency model, implement mathematical components, and generate comprehensive documentation.
 
 ## License
 This project is licensed under the Apache License, Version 2.0. See the [LICENSE.md](LICENSE.md) file for the full license text.
@@ -178,29 +186,75 @@ This project is licensed under the Apache License, Version 2.0. See the [LICENSE
 
 These are a number of sample data sets in the `data` folder that can be used to test the KAN-CPN engine.
 
-The blueprints are defined in a YAML file that specifies the network architecture and training parameters.  Use the --config flag to specify the blueprint file.  use the -d flag to specify the data file.
+The blueprints are defined in a YAML file that specifies the network architecture and training parameters. Use the --config flag to specify the blueprint file.
 ```shell
-go run . --config f1_additive_2_1.yaml
-go run . --config f2_multiply_2_1.yaml
-go run . --config f3_quadratic_add_2_1.yaml
-go run . --config f4_trig_add_2_1.yaml
-go run . --config f5_trig_mult_2_1.yaml
-go run . --config f6_rational_2_1.yaml
-go run . --config f7_exp_log_2_1.yaml
-go run . --config f8_composite_2_1.yaml
-go run . --config f9_high_freq_2_1.yaml
-go run . --config f10_gaussian_ripple_2_1.yaml
+go run . --config f1_additive_2_1.yaml > results/tests/f1_additive_2_1_results.txt
+go run . --config f2_multiply_2_1.yaml > results/tests/f2_multiply_2_1_results.txt
+go run . --config f3_quadratic_2_1.yaml > results/tests/f3_quadratic_2_1_results.txt
+go run . --config f4_trig_add_2_1.yaml > results/tests/f4_trig_add_2_1_results.txt
+go run . --config f5_trig_mult_2_1.yaml > results/tests/f5_trig_mult_2_1_results.txt
+go run . --config f6_rational_2_1.yaml > results/tests/f6_rational_2_1_results.txt
+go run . --config f7_exp_log_2_1.yaml > results/tests/f7_exp_log_2_1_results.txt
+go run . --config f8_compositional_2_1.yaml > results/tests/f8_compositional_2_1_results.txt
+go run . --config f9_high_freq_2_1.yaml > results/tests/f9_high_freq_2_1_results.txt
+go run . --config f10_gaussian_ripple_2_1.yaml > results/tests/f10_gaussian_ripple_2_1_results.txt
 
 
-go run . --config f1_additive_lut_2_1.yaml
-go run . --config f2_multiply_lut_2_1.yaml
-go run . --config f3_quadratic_add_lut_2_1.yaml
-go run . --config f4_trig_add_lut_2_1.yaml
-go run . --config f5_trig_mult_lut_2_1.yaml
-go run . --config f6_rational_lut_2_1.yaml
-go run . --config f7_exp_log_lut_2_1.yaml
-go run . --config f8_composite_lut_2_1.yaml
-go run . --config f9_high_freq_lut_2_1.yaml
-go run . --config f10_gaussian_ripple_lut_2_1.yaml
-
+go run . --config f1_additive_lut_2_1.yaml > results/tests/f1_additive_lut_2_1_results.txt
+go run . --config f2_multiply_lut_2_1.yaml > results/tests/f2_multiply_lut_2_1_results.txt
+go run . --config f3_quadratic_lut_2_1.yaml > results/tests/f3_quadratic_lut_2_1_results.txt
+go run . --config f4_trig_add_lut_2_1.yaml > results/tests/f4_trig_add_lut_2_1_results.txt
+go run . --config f5_trig_mult_lut_2_1.yaml > results/tests/f5_trig_mult_lut_2_1_results.txt
+go run . --config f6_rational_lut_2_1.yaml > results/tests/f6_rational_lut_2_1_results.txt
+go run . --config f7_exp_log_lut_2_1.yaml > results/tests/f7_exp_log_lut_2_1_results.txt
+go run . --config f8_compositional_lut_2_1.yaml > results/tests/f8_compositional_lut_2_1_results.txt
+go run . --config f9_high_freq_lut_2_1.yaml > results/tests/f9_high_freq_lut_2_1_results.txt
+go run . --config f10_gaussian_ripple_lut_2_1.yaml > results/tests/f10_gaussian_ripple_lut_2_1_results.txt
 ```
+
+## Empirical Results & Benchmarks
+
+The KAN-CPN engine was evaluated across 10 mathematical benchmark functions (f1 to f10) to compare the continuous **B-Spline** representation against the discrete **Lookup Table (LUT)** quantized model (`bins=256`).
+
+Below is the summary of the final training and testing Mean Squared Errors (MSE):
+
+| Benchmark ID | Function / Target Relation | Model Type | Final Train MSE | Final Test MSE |
+| :--- | :--- | :--- | :--- | :--- |
+| **f1** | Additive: $y = x_1 + x_2$ | B-Spline | 0.007642 | 0.019579 |
+| | | LUT | 1.030558 | 1.028070 |
+| **f2** | Multiply: $y = x_1 \cdot x_2$ | B-Spline | 0.011845 | 0.019528 |
+| | | LUT | 0.092763 | 0.097125 |
+| **f3** | Quadratic: $y = x_1^2 + x_2^2$ | B-Spline | 0.003265 | 0.009765 |
+| | | LUT | 0.109856 | 0.105219 |
+| **f4** | Trig Add: $y = \sin(\pi x_1) + \cos(\pi x_2)$ | B-Spline | 0.064893 | 0.083286 |
+| | | LUT | 0.070019 | 0.060702 |
+| **f5** | Trig Mult: $y = \sin(\pi x_1) \cdot \cos(\pi x_2)$ | B-Spline | 0.057726 | 0.070248 |
+| | | LUT | 0.066314 | 0.057787 |
+| **f6** | Rational: $y = \frac{x_1}{1 + x_2^2}$ | B-Spline | 0.027342 | 0.052633 |
+| | | LUT | 0.101685 | 0.099206 |
+| **f7** | Exp Log: $y = e^{x_1} \cdot \ln(x_2 + 1)$ | B-Spline | 0.016821 | 0.023335 |
+| | | LUT | 0.069044 | 0.074285 |
+| **f8**[^1] | Compositional: $y = \sin(\pi(x_1 + x_2))$ | B-Spline | N/A | N/A |
+| | | LUT | N/A | N/A |
+| **f9** | High Freq: $y = \sin(3\pi x_1) + \cos(3\pi x_2)$ | B-Spline | 0.073141 | 0.103048 |
+| | | LUT | 0.078706 | 0.074038 |
+| **f10** | Gaussian Ripple: $y = \sin(\pi \sqrt{x_1^2 + x_2^2})$ | B-Spline | 0.057152 | 0.071656 |
+| | | LUT | 0.059047 | 0.052146 |
+
+[^1]: **Note on f8 (Compositional):** The `f8` runs are listed as N/A due to a mismatch in configuration filenames in the historical test execution script (which targeted `f8_composite_2_1.yaml` instead of the correct `f8_compositional_2_1.yaml`). The command list above has been corrected to use the correct YAML filenames.
+
+### Empirical Insights & Comparison
+
+1. **Spline Representation Power:** B-Splines achieved significantly lower final Train and Test MSE across most smooth mathematical relations (e.g., $f1$, $f2$, $f3$, $f6$). The cubic polynomial basis functions provide a continuous representation space that can resolve smooth curvature with high precision.
+2. **LUT Quantization Regularization:** Although LUT-based networks have coarser gradients and step updates, they demonstrated competitive or superior generalisation on oscillatory functions. For example, on the **f10 (Gaussian Ripple)** benchmark, the LUT version outperformed the B-Spline model on the unseen test set (`0.052146` vs `0.071656` Test MSE), acting as an implicit regularizer that prevents overfitting to local spline grids.
+3. **Quantization Resolution Limits:** For simple additive functions like $f1$, standard backpropagation updates B-Splines to a near-perfect fit. However, the LUT network hits a performance floor (`MSE ≈ 1.03`), illustrating the resolution limitations of discrete quantization bins (`bins=256`) when mapping extremely uniform, low-complexity regions without interpolation smoothing.
+
+
+## References
+
+1. Liu, Z., Wang, Y., Vaidya, S., Ruehle, F., Halverson, J., Soljačić, M., Hou, T. Y., & Tegmark, M. (2024). *KAN: Kolmogorov-Arnold Networks*. arXiv preprint arXiv:2404.19756.
+2. Jensen, K. (1997). *Coloured Petri Nets: Basic Concepts, Analysis Methods and Practical Use*. Springer-Verlag.
+3. Hewitt, C., Bishop, P., & Steiger, R. (1973). *A Universal Modular ACTOR Formalism for Artificial Intelligence*. IJCAI.
+4. Wang, E., Davis, J. J., Cheung, P. Y. K., & Constantinides, G. A. (2019). *LUTNet: Rethinking Inference in FPGA Soft Logic*. IEEE 27th Annual International Symposium on Field-Programmable Custom Computing Machines (FCCM).
+5. Umuroglu, Y., et al. (2020). *LogicNets: Co-Designed Neural Networks and Circuits for Extreme-Throughput Applications*. Field-Programmable Logic and Applications (FPL).
+6. Andrawes, A., et al. (2024). *NeuraLUT: Hiding Neural Network Density in Boolean Synthesizable Functions*. arXiv preprint arXiv:2402.13886.

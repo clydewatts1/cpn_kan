@@ -7,18 +7,20 @@ import (
 
 type LutBackpropEdgeTransition struct {
 	inputIndex   int
-	hiddenIndex  int
+	srcNodeIndex int
+	dstNodeIndex int
 	label        string
 	learningRate float64
 }
 
-func NewLutBackpropEdgeTransition(inputIndex, hiddenIndex int, label string, learningRate float64) *LutBackpropEdgeTransition {
-	logf("[%s: LUT Backprop Edge] Initialised. inputIndex=%d hiddenIndex=%d lr=%.6f\n",
-		label, inputIndex, hiddenIndex, learningRate)
+func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, label string, learningRate float64) *LutBackpropEdgeTransition {
+	logf("[%s: LUT Backprop Edge] Initialised. inputIndex=%d srcNodeIndex=%d dstNodeIndex=%d lr=%.6f\n",
+		label, inputIndex, srcNodeIndex, dstNodeIndex, learningRate)
 
 	return &LutBackpropEdgeTransition{
 		inputIndex:   inputIndex,
-		hiddenIndex:  hiddenIndex,
+		srcNodeIndex: srcNodeIndex,
+		dstNodeIndex: dstNodeIndex,
 		label:        label,
 		learningRate: learningRate,
 	}
@@ -53,7 +55,7 @@ func (b *LutBackpropEdgeTransition) Run(
 			}
 			errVal = errToken.Error
 		} else {
-			pGradRequests <- GradientRequest{TraceID: expectedID, HiddenIndex: b.hiddenIndex, PeekOnly: true, ReplyTo: gradInbox}
+			pGradRequests <- GradientRequest{TraceID: expectedID, HiddenIndex: b.dstNodeIndex, PeekOnly: true, ReplyTo: gradInbox}
 			gradToken := <-gradInbox
 			if gradToken == nil {
 				return
@@ -122,7 +124,7 @@ func (b *LutBackpropEdgeTransition) Run(
 			phiVal := float64(lw.LUT[idx]) / multiplier
 			gradIngress <- GradientToken{
 				TraceID:     expectedID,
-				HiddenIndex: b.hiddenIndex,
+				HiddenIndex: b.srcNodeIndex,
 				// Scale back output activation to match float64 chain rule expectations
 				UpstreamGrad: errVal * phiVal,
 			}

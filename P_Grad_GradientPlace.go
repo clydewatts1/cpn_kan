@@ -7,20 +7,26 @@ type gradKey struct {
 	hiddenIndex int
 }
 
-// gradEntry tracks how many layer-1 workers have read this gradient.
+// gradAccumulator aggregates gradient contributions for a given TraceID and hidden node.
+type gradAccumulator struct {
+	sum   float64
+	count int
+}
+
+// gradReady tracks how many layer-1 workers have read this gradient.
 // We only remove it once all expected consumers have successfully read it.
-type gradEntry struct {
+type gradReady struct {
 	token     GradientToken
 	readCount int
 }
 
 // P_Grad_GradientPlace stores upstream gradients produced by layer-2 backprop.
-// Read-count semantics:
-// - each successful read increments readCount
-// - delete token when readCount reaches numConsumers
-func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan GradientRequest, numConsumers int) {
-	vault := make(map[gradKey]*gradEntry)
-	pending := make(map[gradKey][]GradientRequest)
+// It accumulates numInputs contributions before making the gradient ready,
+// and deletes the token only after it has been consumed numConsumers times.
+func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan GradientRequest, numInputs int, numConsumers int) {
+	pendingGrads := make(map[gradKey]*gradAccumulator)
+	readyGrads := make(map[gradKey]*gradReady)
+	pendingRequests := make(map[gradKey][]GradientRequest)
 
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
@@ -39,12 +45,12 @@ func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan Gradient
 		select {
 		case token, ok := <-ingress:
 			if !ok {
-				for _, reqs := range pending {
+				for _, reqs := range pendingRequests {
 					for _, req := range reqs {
 						req.ReplyTo <- nil
 					}
 				}
-				pending = make(map[gradKey][]GradientRequest)
+				pendingRequests = make(map[gradKey][]GradientRequest)
 				// Educational Comment for Beginner Go Programmers:
 				// Gate ingress status logging under logln.
 				logln("[P_Grad: Gradient Place] Ingress closed.")
@@ -53,22 +59,40 @@ func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan Gradient
 			}
 
 			k := gradKey{traceID: token.TraceID, hiddenIndex: token.HiddenIndex}
-			vault[k] = &gradEntry{token: token, readCount: 0}
+			accum, exists := pendingGrads[k]
+			if !exists {
+				accum = &gradAccumulator{}
+				pendingGrads[k] = accum
+			}
+			accum.sum += token.UpstreamGrad
+			accum.count++
 
-			if waiting, exists := pending[k]; exists {
-				for _, req := range waiting {
-					entry, stillExists := vault[k]
-					if !stillExists {
-						break
-					}
-					tokenCopy := entry.token
-					req.ReplyTo <- &tokenCopy
-					entry.readCount++
-					if entry.readCount >= numConsumers {
-						delete(vault, k)
-					}
+			if accum.count == numInputs {
+				readyGrads[k] = &gradReady{
+					token: GradientToken{
+						TraceID:      token.TraceID,
+						HiddenIndex:  token.HiddenIndex,
+						UpstreamGrad: accum.sum,
+					},
+					readCount: 0,
 				}
-				delete(pending, k)
+				delete(pendingGrads, k)
+
+				if waiting, exists := pendingRequests[k]; exists {
+					for _, req := range waiting {
+						entry, stillExists := readyGrads[k]
+						if !stillExists {
+							break
+						}
+						tokenCopy := entry.token
+						req.ReplyTo <- &tokenCopy
+						entry.readCount++
+						if entry.readCount >= numConsumers {
+							delete(readyGrads, k)
+						}
+					}
+					delete(pendingRequests, k)
+				}
 			}
 
 		case req, ok := <-requests:
@@ -81,9 +105,9 @@ func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan Gradient
 				continue
 			}
 			k := gradKey{traceID: req.TraceID, hiddenIndex: req.HiddenIndex}
-			entry, exists := vault[k]
+			entry, exists := readyGrads[k]
 			if !exists {
-				pending[k] = append(pending[k], req)
+				pendingRequests[k] = append(pendingRequests[k], req)
 				continue
 			}
 
@@ -92,7 +116,7 @@ func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan Gradient
 
 			entry.readCount++
 			if entry.readCount >= numConsumers {
-				delete(vault, k)
+				delete(readyGrads, k)
 			}
 		}
 	}
