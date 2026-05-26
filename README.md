@@ -8,7 +8,17 @@
 The KAN-CPN engine is an advanced machine learning and AI orchestration prototype that merges Kolmogorov-Arnold Networks (KAN) with the asynchronous execution model of Colored Petri Nets (CPN). By replacing traditional matrix multiplications with learnable B-splines on network edges, and managing state strictly through typed token passing over concurrent channels, it provides a highly decoupled, concurrent training environment. It exists to prove that complex, backpropagated machine learning workflows can be implemented in a lock-free, channel-driven Actor model without relying on shared memory.
 
 ### Lookup Table (LUT) Engine Support
-This engine also features a Lookup Table (LUT) execution path that replaces continuous B-spline math with discrete, fixed-point array lookups (quantization). This enables faster inference and updates, mapping well to edge devices and parallel hardware. A key differentiator and primary intent of this LUT approach is its direct hardware synthesizability for future Field-Programmable Gate Array (FPGA) implementations. The network architecture natively supports switching between standard B-spline and LUT-based weights through configuration.
+This engine also features a Lookup Table (LUT) execution path that replaces continuous B-spline math with discrete, fixed-point array lookups (quantization). This approach trades the smooth mathematical interpolation of B-Splines for the raw speed and simplicity of array indexing.
+
+A key differentiator and primary intent of this LUT approach is its **direct hardware synthesizability**. By replacing computationally expensive floating-point basis functions with memory addresses, the network can be mapped directly onto Field-Programmable Gate Array (FPGA) fabric, mimicking pure digital logic circuits.
+
+**Key LUT Features:**
+* **O(1) Inference:** Feed-forward passes simply quantize the input domain into an integer index and return the value stored at that memory address.
+* **Simplified Backpropagation:** Gradient updates do not require complex calculus; the error gradient is calculated and a scaled update is applied directly to the specific active bin.
+* **Heterogeneous / Asymmetric Binning:** The engine supports configuring completely different bin resolutions for different edges within the same network. For example, one edge can use 512 bins for high-precision oscillatory features, while another uses just 256 bins to save memory.
+* **Implicit Regularization:** As observed in empirical benchmarks, the discrete nature of LUT updates can act as a natural regularizer, sometimes preventing overfitting on highly complex or oscillatory data compared to high-order Splines.
+
+The network architecture natively supports switching seamlessly between standard B-spline and LUT-based weights by simply modifying the YAML topology configuration.
 
 ## Motivation / Origin Story
 This engine began as a hobby project born out of a fascination with Colored Petri Nets (CPN). While working on another side project that used CPNs as an AI workflow and orchestration engine, the idea emerged: *why not combine the concurrency and strict token-passing of a CPN with the mathematical architecture of Kolmogorov-Arnold Networks (KAN) and see if it works?* 
