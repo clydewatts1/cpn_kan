@@ -71,41 +71,60 @@ func (b *LutBackpropEdgeTransition) Run(
 		lw := <-pwInbox
 
 		x := basisToken.X[b.inputIndex]
-		idx := GetLutIndex(x, lw.MinX, lw.MaxX, lw.NumBins)
+		
+		// Educational Comment for Beginner Go Programmers:
+		// We compute the floating-point multiplier from the bit shift.
+		multiplier := float64(int(1 << lw.ScaleShift))
+		
+		// Convert the float64 basis feature x to its quantized integer representation
+		xInt := int32(x * multiplier)
+		
+		// Lookup index using quantized integer variables
+		idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
 
-		newLUT := make([]float64, lw.NumBins)
+		newLUT := make([]int32, lw.NumBins)
 		copy(newLUT, lw.LUT)
 
-		// 1. THE WIDE GAUSSIAN NEIGHBORHOOD (The true B-Spline Emulator)
-		// A B-spline stretches the curve globally. We mimic this by applying
-		// a Gaussian bell curve to a large radius of bins.
-		radius := lw.NumBins / 6 // ~42 bins in either direction for a 256-bin LUT
-
+		// 1. THE WIDE GAUSSIAN NEIGHBORHOOD + L2 REGULARIZATION (The "Trust" Mechanism)
+		// We cast lw.NumBins to int so we can perform index addition and subtraction safely.
+		radius := int(lw.NumBins) / 6 
+		
 		for offset := -radius; offset <= radius; offset++ {
-			targetIdx := idx + offset
-			if targetIdx >= 0 && targetIdx < lw.NumBins {
-				// Calculate distance from 0 to 1
+			targetIdx := int(idx) + offset
+			
+			// Ensure we do not trigger out-of-bounds slice accesses
+			if targetIdx >= 0 && targetIdx < int(lw.NumBins) {
 				dist := float64(offset) / float64(radius)
-
-				// math.Exp(-2.5 * x^2) creates a nice bell curve
-				// (1.0 at center, fading to ~0.08 at the edges)
-				weight := math.Exp(-2.5 * dist * dist)
-
-				newLUT[targetIdx] += (b.learningRate * errVal * weight)
+				
+				// Standard Gaussian neighborhood bell curve
+				weight := math.Exp(-2.5 * dist * dist) 
+				
+				// Calculate gradient update in floating point, then scale it up to fixed-point integer space
+				update := b.learningRate * errVal * weight
+				updateInt := int32(math.Round(update * multiplier))
+				
+				// L2 Weight Decay (Gravity) in integer domain.
+				// Since decayRate is 0.0001 (0.01% or 1/10000), we can write this using integer division.
+				decayInt := newLUT[targetIdx] / 10000
+				
+				// Accumulate the quantized update and apply weight decay to the integer slice element
+				newLUT[targetIdx] += (updateInt - decayInt)
 			}
 		}
 
-		pwUpdates <- WeightUpdateRequest{NewWeights: newLUT, IsLut: true, ReplyTo: ackInbox}
+		// Push the quantized integer slice to the Place for storage
+		pwUpdates <- WeightUpdateRequest{NewLutWeights: newLUT, IsLut: true, ReplyTo: ackInbox}
 		<-ackInbox
 
 		// 2. CHAIN RULE (Reverted to Match Original Engine)
 		if gradIngress != nil {
+			// Convert the quantized activation back to float64 to compute the gradient
+			phiVal := float64(lw.LUT[idx]) / multiplier
 			gradIngress <- GradientToken{
 				TraceID:     expectedID,
 				HiddenIndex: b.hiddenIndex,
-				// The B-spline passed `weightedBasisSum`, which evaluates exactly
-				// to the forward pass activation value. We must match this math.
-				UpstreamGrad: errVal * lw.LUT[idx],
+				// Scale back output activation to match float64 chain rule expectations
+				UpstreamGrad: errVal * phiVal,
 			}
 		}
 

@@ -42,6 +42,14 @@ def evaluate_spline(x_vals, weight_vec, knot_vec, order):
         out.append(val)
     return np.array(out)
 
+def evaluate_lut(x_vals, lut_values, min_x, max_x, num_bins):
+    """Evaluate the LUT at each point in x_vals using nearest-index lookup."""
+    x_arr = np.array(x_vals)
+    fractions = (x_arr - min_x) / (max_x - min_x + 1e-15)
+    fractions = np.clip(fractions, 0.0, 1.0)
+    indices = (fractions * (num_bins - 1)).astype(int)
+    return np.array([lut_values[idx] for idx in indices])
+
 class KanVisualizer:
     def __init__(self, results_dir='../results', prefix='', target_func=None):
         self.results_dir = Path(results_dir).resolve()
@@ -57,15 +65,6 @@ class KanVisualizer:
             'lines.linewidth': 1.8,
         })
         
-        self.edge_meta = {
-            'w00': ('Layer 1 · x₀ → h₀', 'steelblue'),
-            'w01': ('Layer 1 · x₀ → h₁', 'deepskyblue'),
-            'w10': ('Layer 1 · x₁ → h₀', 'coral'),
-            'w11': ('Layer 1 · x₁ → h₁', 'tomato'),
-            'w20': ('Layer 2 · h₀ → out', 'mediumseagreen'),
-            'w21': ('Layer 2 · h₁ → out', 'seagreen'),
-        }
-        
         self.load_data()
 
     def load_data(self):
@@ -77,11 +76,30 @@ class KanVisualizer:
         self.extension_grids = self.mse_df.loc[self.extension_cycles, 'grid_size'].tolist()
         self.has_test = self.mse_df['test_mse'].notna().any()
         
-        self.order = self.weights['order']
+        self.is_lut = 'num_bins' in self.weights
+        if self.is_lut:
+            self.num_bins = self.weights['num_bins']
+            self.order = None
+        else:
+            self.order = self.weights['order']
+            
+        prefix_char = 'l' if self.is_lut else 'w'
+        self.edge_meta = {
+            f'{prefix_char}00': ('Layer 1 · x₀ → h₀', 'steelblue'),
+            f'{prefix_char}01': ('Layer 1 · x₀ → h₁', 'deepskyblue'),
+            f'{prefix_char}10': ('Layer 1 · x₁ → h₀', 'coral'),
+            f'{prefix_char}11': ('Layer 1 · x₁ → h₁', 'tomato'),
+            f'{prefix_char}20': ('Layer 2 · h₀ → out', 'mediumseagreen'),
+            f'{prefix_char}21': ('Layer 2 · h₁ → out', 'seagreen'),
+        }
+
         self.x_plot = np.linspace(0.0, 1.0, 300)
         self.curves = {}
         for name, edge in self.weights['edges'].items():
-            self.curves[name] = evaluate_spline(self.x_plot, edge['weights'], edge['grid'], self.order)
+            if self.is_lut:
+                self.curves[name] = evaluate_lut(self.x_plot, edge['lut'], edge['min_x'], edge['max_x'], self.num_bins)
+            else:
+                self.curves[name] = evaluate_spline(self.x_plot, edge['weights'], edge['grid'], self.order)
             
         print('=== Training Config ===')
         for k, v in self.config.items():
@@ -90,9 +108,14 @@ class KanVisualizer:
         print(f'\n=== MSE History: {len(self.mse_df)} cycles ===')
         print(self.mse_df.head(3).to_string(index=False))
         
-        print(f'\n=== Weights: {len(self.weights["edges"])} edges, grid_size={self.weights["grid_size"]}, order={self.weights["order"]} ===')
-        for edge_name, edge in self.weights['edges'].items():
-            print(f'  {edge_name}: {len(edge["weights"])} basis weights, {len(edge["grid"])} knots')
+        if self.is_lut:
+            print(f'\n=== Weights: {len(self.weights["edges"])} edges, num_bins={self.num_bins} ===')
+            for edge_name, edge in self.weights['edges'].items():
+                print(f'  {edge_name}: {len(edge["lut"])} bins, range=[{edge["min_x"]}, {edge["max_x"]}]')
+        else:
+            print(f'\n=== Weights: {len(self.weights["edges"])} edges, grid_size={self.weights["grid_size"]}, order={self.weights["order"]} ===')
+            for edge_name, edge in self.weights['edges'].items():
+                print(f'  {edge_name}: {len(edge["weights"])} basis weights, {len(edge["grid"])} knots')
 
     def plot_loss_curves(self):
         fig, ax = plt.subplots(figsize=(11, 5))
@@ -169,17 +192,19 @@ class KanVisualizer:
 
     def plot_spline_curves(self):
         fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharex=True)
-        fig.suptitle('Learned B-Spline Activation Functions — All 6 Edges', fontsize=14, fontweight='bold')
+        title_prefix = 'Learned LUT' if self.is_lut else 'Learned B-Spline'
+        fig.suptitle(f'{title_prefix} Activation Functions — All 6 Edges', fontsize=14, fontweight='bold')
         for ax, (name, (title, color)) in zip(axes.flat, self.edge_meta.items()):
             edge = self.weights['edges'][name]
             y = self.curves[name]
             ax.plot(self.x_plot, y, color=color, linewidth=2)
-            interior_knots = [k for k in edge['grid'] if 0.0 <= k <= 1.0]
-            ax.plot(interior_knots, [y.min() - 0.01] * len(interior_knots), '|', color='grey', markersize=6, alpha=0.6, label='Knots')
-            knots = edge['grid']
-            greville = [sum(knots[i+1:i+self.order+1]) / self.order for i in range(len(edge['weights']))]
-            greville_y = evaluate_spline(greville, edge['weights'], knots, self.order)
-            ax.scatter(greville, greville_y, color=color, s=25, zorder=5, alpha=0.8)
+            if not self.is_lut:
+                interior_knots = [k for k in edge['grid'] if 0.0 <= k <= 1.0]
+                ax.plot(interior_knots, [y.min() - 0.01] * len(interior_knots), '|', color='grey', markersize=6, alpha=0.6, label='Knots')
+                knots = edge['grid']
+                greville = [sum(knots[i+1:i+self.order+1]) / self.order for i in range(len(edge['weights']))]
+                greville_y = evaluate_spline(greville, edge['weights'], knots, self.order)
+                ax.scatter(greville, greville_y, color=color, s=25, zorder=5, alpha=0.8)
             ax.set_title(f'{name}  ·  {title}')
             ax.set_xlabel('x')
             ax.set_ylabel('φ(x)')
@@ -212,7 +237,10 @@ class KanVisualizer:
             return
 
         x_sym = np.linspace(0.0, 1.0, 400)
-        sampled = {edge_name: evaluate_spline(x_sym, edge_data['weights'], edge_data['grid'], self.order) for edge_name, edge_data in self.weights['edges'].items()}
+        if self.is_lut:
+            sampled = {edge_name: evaluate_lut(x_sym, edge_data['lut'], edge_data['min_x'], edge_data['max_x'], self.num_bins) for edge_name, edge_data in self.weights['edges'].items()}
+        else:
+            sampled = {edge_name: evaluate_spline(x_sym, edge_data['weights'], edge_data['grid'], self.order) for edge_name, edge_data in self.weights['edges'].items()}
         
         candidates = [
             ('linear',      lambda x, a, b:       a*x + b,              [1.0, 0.0]),
@@ -226,13 +254,21 @@ class KanVisualizer:
             ('constant',    lambda x, a:          np.full_like(x, a),    [0.5]),
         ]
 
-        edge_order = ['w00', 'w01', 'w10', 'w11', 'w20', 'w21']
-        edge_paths = {'w00': 'x0 -> h0', 'w01': 'x0 -> h1', 'w10': 'x1 -> h0', 'w11': 'x1 -> h1', 'w20': 'h0 -> out', 'w21': 'h1 -> out'}
+        prefix_char = 'l' if self.is_lut else 'w'
+        edge_order = [f'{prefix_char}00', f'{prefix_char}01', f'{prefix_char}10', f'{prefix_char}11', f'{prefix_char}20', f'{prefix_char}21']
+        edge_paths = {
+            f'{prefix_char}00': 'x0 -> h0',
+            f'{prefix_char}01': 'x0 -> h1',
+            f'{prefix_char}10': 'x1 -> h0',
+            f'{prefix_char}11': 'x1 -> h1',
+            f'{prefix_char}20': 'h0 -> out',
+            f'{prefix_char}21': 'h1 -> out'
+        }
 
         analysis = {}
         for edge_name in edge_order:
             y = sampled[edge_name]
-            edge_weights = np.array(self.weights['edges'][edge_name]['weights'])
+            edge_vals = np.array(self.weights['edges'][edge_name]['lut'] if self.is_lut else self.weights['edges'][edge_name]['weights'])
             fits = {}
             for label, fn, p0 in candidates:
                 import warnings
@@ -253,8 +289,8 @@ class KanVisualizer:
             linear_r2 = fits['linear']['r2']
             is_inc = np.all(np.diff(y) >= -1e-4)
             is_dec = np.all(np.diff(y) <= 1e-4)
-            smoothness = float(np.std(np.diff(edge_weights)))
-            l2_norm = float(np.linalg.norm(edge_weights))
+            smoothness = float(np.std(np.diff(edge_vals)))
+            l2_norm = float(np.linalg.norm(edge_vals))
             symmetry = float(1.0 - np.mean(np.abs(y - y[::-1])) / (y.max() - y.min() + 1e-10))
             
             analysis[edge_name] = {
@@ -273,8 +309,12 @@ class KanVisualizer:
             return 'smooth' if v < 0.01 else 'moderate' if v < 0.05 else 'oscillating'
 
         print('=' * 63)
-        print('  KAN-CPN Symbolic Characterisation — Learned Spline Activations')
-        print(f"  Network: 2-2-1  |  gridSize={self.weights['grid_size']}  |  order={self.weights['order']}")
+        title_type = 'LUT' if self.is_lut else 'Spline'
+        print(f'  KAN-CPN Symbolic Characterisation — Learned {title_type} Activations')
+        if self.is_lut:
+            print(f"  Network: 2-2-1  |  num_bins={self.num_bins}")
+        else:
+            print(f"  Network: 2-2-1  |  gridSize={self.weights['grid_size']}  |  order={self.weights['order']}")
         print('=' * 63 + '\n')
         
         for layer_edges, title in [ (edge_order[:4], 'LAYER 1 — Input -> Hidden edges'), (edge_order[4:], 'LAYER 2 — Hidden -> Output edges') ]:
@@ -294,12 +334,13 @@ class KanVisualizer:
                 print(f"       Importance   : L2={meta['l2_norm']:.3f}\n")
                 
         fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharex=True)
-        fig.suptitle('Symbolic Characterisation of Learned Spline Activations', fontsize=14, fontweight='bold')
+        title_prefix = 'Learned LUT' if self.is_lut else 'Learned Spline'
+        fig.suptitle(f'Symbolic Characterisation of {title_prefix} Activations', fontsize=14, fontweight='bold')
         for ax, edge_name in zip(axes.flat, edge_order):
             title, color = self.edge_meta[edge_name]
             y = sampled[edge_name]
             meta = analysis[edge_name]
-            ax.plot(x_sym, y, color=color, linewidth=2, label='Spline')
+            ax.plot(x_sym, y, color=color, linewidth=2, label=title_prefix)
             if meta['best_label'] != 'unknown' and meta['best_fit']['y_fit'] is not None:
                 ax.plot(x_sym, meta['best_fit']['y_fit'], 'k--', linewidth=1.5, label='Best symbolic fit')
             r2 = meta['best_r2']
@@ -316,65 +357,105 @@ class KanVisualizer:
 
     def plot_spline_overlay(self):
         fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-        styles = {'w00': ('steelblue',  '-',  'x₀→h₀'), 'w01': ('steelblue',  '--', 'x₀→h₁'), 'w10': ('coral',      '-',  'x₁→h₀'), 'w11': ('coral',      '--', 'x₁→h₁')}
-        for name, (col, ls, lbl) in styles.items(): axes[0].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
-        axes[0].set_title('Layer 1 — Input → Hidden Edges'); axes[0].set_xlabel('x'); axes[0].set_ylabel('φ(x)'); axes[0].legend(); axes[0].grid(alpha=0.3)
-        styles2 = {'w20': ('mediumseagreen', '-',  'h₀→out'), 'w21': ('seagreen',       '--', 'h₁→out')}
-        for name, (col, ls, lbl) in styles2.items(): axes[1].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
-        axes[1].set_title('Layer 2 — Hidden → Output Edges'); axes[1].set_xlabel('x'); axes[1].set_ylabel('φ(x)'); axes[1].legend(); axes[1].grid(alpha=0.3)
-        plt.suptitle('Learned Spline Activations Overlaid by Layer', fontsize=13, fontweight='bold')
+        prefix = 'l' if self.is_lut else 'w'
+        styles = {
+            f'{prefix}00': ('steelblue',  '-',  'x₀→h₀'),
+            f'{prefix}01': ('steelblue',  '--', 'x₀→h₁'),
+            f'{prefix}10': ('coral',      '-',  'x₁→h₀'),
+            f'{prefix}11': ('coral',      '--', 'x₁→h₁')
+        }
+        for name, (col, ls, lbl) in styles.items():
+            axes[0].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
+        axes[0].set_title('Layer 1 — Input → Hidden Edges')
+        axes[0].set_xlabel('x')
+        axes[0].set_ylabel('φ(x)')
+        axes[0].legend()
+        axes[0].grid(alpha=0.3)
+
+        styles2 = {
+            f'{prefix}20': ('mediumseagreen', '-',  'h₀→out'),
+            f'{prefix}21': ('seagreen',       '--', 'h₁→out')
+        }
+        for name, (col, ls, lbl) in styles2.items():
+            axes[1].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
+        axes[1].set_title('Layer 2 — Hidden → Output Edges')
+        axes[1].set_xlabel('x')
+        axes[1].set_ylabel('φ(x)')
+        axes[1].legend()
+        axes[1].grid(alpha=0.3)
+
+        title_prefix = 'Learned LUT' if self.is_lut else 'Learned Spline'
+        plt.suptitle(f'{title_prefix} Activations Overlaid by Layer', fontsize=13, fontweight='bold')
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_spline_overlay.png', bbox_inches='tight')
         plt.show()
 
     def plot_weight_bars(self):
         fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharey=False)
-        fig.suptitle('Learned Basis Weight Vectors — All 6 Edges', fontsize=14, fontweight='bold')
+        title_prefix = 'Learned LUT Bins' if self.is_lut else 'Learned Basis Weight Vectors'
+        fig.suptitle(f'{title_prefix} — All 6 Edges', fontsize=14, fontweight='bold')
         for ax, (name, (title, color)) in zip(axes.flat, self.edge_meta.items()):
-            w_vals = self.weights['edges'][name]['weights']
+            w_vals = self.weights['edges'][name]['lut'] if self.is_lut else self.weights['edges'][name]['weights']
             indices = range(len(w_vals))
             ax.bar(indices, w_vals, color=color, alpha=0.8, edgecolor='white', linewidth=0.5)
             ax.set_title(f'{name}  ·  {title}')
-            ax.set_xlabel('Basis index i')
-            ax.set_ylabel('wᵢ')
+            ax.set_xlabel('Bin index i' if self.is_lut else 'Basis index i')
+            ax.set_ylabel('Value' if self.is_lut else 'wᵢ')
             ax.grid(axis='y', alpha=0.3)
-            ax.set_xticks(list(indices)[::4])
+            if self.is_lut:
+                ax.set_xticks(list(indices)[::len(w_vals)//5])
+            else:
+                ax.set_xticks(list(indices)[::4])
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_weight_bars.png', bbox_inches='tight')
         plt.show()
 
     def plot_layer1_edge_weights(self):
-        weights_per_edge = len(list(self.weights['edges'].values())[0]['weights'])
-        layer1_edge_order = ['w00', 'w01', 'w10', 'w11']
-        layer1_edge_labels = {'w00': 'X0 -> H0', 'w01': 'X0 -> H1', 'w10': 'X1 -> H0', 'w11': 'X1 -> H1'}
-        layer1_edge_colors = {'w00': 'steelblue', 'w01': 'deepskyblue', 'w10': 'coral', 'w11': 'tomato'}
+        prefix = 'l' if self.is_lut else 'w'
+        first_edge_key = list(self.weights['edges'].keys())[0]
+        weights_per_edge = len(self.weights['edges'][first_edge_key]['lut'] if self.is_lut else self.weights['edges'][first_edge_key]['weights'])
+        layer1_edge_order = [f'{prefix}00', f'{prefix}01', f'{prefix}10', f'{prefix}11']
+        layer1_edge_labels = {f'{prefix}00': 'X0 -> H0', f'{prefix}01': 'X0 -> H1', f'{prefix}10': 'X1 -> H0', f'{prefix}11': 'X1 -> H1'}
+        layer1_edge_colors = {f'{prefix}00': 'steelblue', f'{prefix}01': 'deepskyblue', f'{prefix}10': 'coral', f'{prefix}11': 'tomato'}
         flattened_layer1_weights = []
         for edge_name in layer1_edge_order:
-            flattened_layer1_weights.extend(self.weights['edges'][edge_name]['weights'])
+            flattened_layer1_weights.extend(self.weights['edges'][edge_name]['lut'] if self.is_lut else self.weights['edges'][edge_name]['weights'])
         flattened_layer1_weights = np.array(flattened_layer1_weights)
         
         fig, axes = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey=False)
-        fig.suptitle('Dedicated Layer 1 B-Spline Transition Weights', fontsize=14, fontweight='bold')
+        title_prefix = 'Dedicated Layer 1 LUT Values' if self.is_lut else 'Dedicated Layer 1 B-Spline Transition Weights'
+        fig.suptitle(title_prefix, fontsize=14, fontweight='bold')
         for ax, edge_name, start_idx in zip(axes.flat, layer1_edge_order, range(0, len(flattened_layer1_weights), weights_per_edge)):
             edge_slice = flattened_layer1_weights[start_idx:start_idx + weights_per_edge]
             control_idx = np.arange(weights_per_edge)
-            ax.plot(control_idx, edge_slice, color=layer1_edge_colors[edge_name], marker='o', markersize=4.5, linewidth=2)
-            ax.set_title(f"Transition {layer1_edge_labels[edge_name]} ({weights_per_edge} Control Weights)")
-            ax.set_xlabel('Control weight index'); ax.set_ylabel('Weight value'); ax.set_xticks(control_idx); ax.grid(alpha=0.3)
+            marker_val = None if self.is_lut else 'o'
+            markersize_val = 0 if self.is_lut else 4.5
+            ax.plot(control_idx, edge_slice, color=layer1_edge_colors[edge_name], marker=marker_val, markersize=markersize_val, linewidth=2)
+            label_suffix = f"({weights_per_edge} Bins)" if self.is_lut else f"({weights_per_edge} Control Weights)"
+            ax.set_title(f"Transition {layer1_edge_labels[edge_name]} {label_suffix}")
+            ax.set_xlabel('Bin index' if self.is_lut else 'Control weight index')
+            ax.set_ylabel('Value' if self.is_lut else 'Weight value')
+            if not self.is_lut:
+                ax.set_xticks(control_idx)
+            ax.grid(alpha=0.3)
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_layer1_edge_weights.png', bbox_inches='tight')
         plt.show()
 
     def plot_weight_heatmap(self):
         edge_names = list(self.weights['edges'].keys())
-        weight_matrix = np.array([self.weights['edges'][n]['weights'] for n in edge_names])
+        weight_matrix = np.array([self.weights['edges'][n]['lut'] if self.is_lut else self.weights['edges'][n]['weights'] for n in edge_names])
         fig, ax = plt.subplots(figsize=(10, 5))
         im = ax.imshow(weight_matrix, aspect='auto', cmap='RdYlGn', interpolation='nearest')
-        fig.colorbar(im, ax=ax, label='Weight value')
-        ax.set_yticks(range(len(edge_names))); ax.set_yticklabels(edge_names); ax.set_xlabel('Basis index i'); ax.set_title('Learned Weight Heat Map — All 6 Edges')
-        for r in range(weight_matrix.shape[0]):
-            for c in range(weight_matrix.shape[1]):
-                ax.text(c, r, f'{weight_matrix[r, c]:.2f}', ha='center', va='center', fontsize=5.5, color='black')
+        fig.colorbar(im, ax=ax, label='Value' if self.is_lut else 'Weight value')
+        ax.set_yticks(range(len(edge_names))); ax.set_yticklabels(edge_names)
+        ax.set_xlabel('Bin index i' if self.is_lut else 'Basis index i')
+        title_suffix = 'LUT Heat Map — All 6 Edges' if self.is_lut else 'Weight Heat Map — All 6 Edges'
+        ax.set_title(f'Learned {title_suffix}')
+        if not self.is_lut:
+            for r in range(weight_matrix.shape[0]):
+                for c in range(weight_matrix.shape[1]):
+                    ax.text(c, r, f'{weight_matrix[r, c]:.2f}', ha='center', va='center', fontsize=5.5, color='black')
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_weight_heatmap.png', bbox_inches='tight')
         plt.show()
@@ -390,12 +471,27 @@ class KanVisualizer:
             circle = plt.Circle((px, py), 0.25, color=node_color[name], zorder=5, alpha=0.9)
             ax.add_patch(circle)
             ax.text(px, py, node_label[name], ha='center', va='center', fontsize=8, color='white', fontweight='bold', zorder=6)
-        edges_def = [('x0', 'h0', 'w00', (0.05, 0.15)), ('x0', 'h1', 'w01', (0.05, -0.15)), ('x1', 'h0', 'w10', (0.05, 0.15)), ('x1', 'h1', 'w11', (0.05, -0.15)), ('h0', 'out','w20', (0.05, 0.15)), ('h1', 'out','w21', (0.05, -0.15))]
-        layer_colors = {'w00': 'steelblue', 'w01': 'deepskyblue', 'w10': 'coral', 'w11': 'tomato', 'w20': 'mediumseagreen', 'w21': 'seagreen'}
+        prefix = 'l' if self.is_lut else 'w'
+        edges_def = [
+            ('x0', 'h0', f'{prefix}00', (0.05, 0.15)),
+            ('x0', 'h1', f'{prefix}01', (0.05, -0.15)),
+            ('x1', 'h0', f'{prefix}10', (0.05, 0.15)),
+            ('x1', 'h1', f'{prefix}11', (0.05, -0.15)),
+            ('h0', 'out', f'{prefix}20', (0.05, 0.15)),
+            ('h1', 'out', f'{prefix}21', (0.05, -0.15))
+        ]
+        layer_colors = {
+            f'{prefix}00': 'steelblue',
+            f'{prefix}01': 'deepskyblue',
+            f'{prefix}10': 'coral',
+            f'{prefix}11': 'tomato',
+            f'{prefix}20': 'mediumseagreen',
+            f'{prefix}21': 'seagreen'
+        }
         for frm, to, wkey, (dx, dy) in edges_def:
             x0, y0 = node_pos[frm]; x1, y1 = node_pos[to]
             ax.annotate('', xy=(x1 - 0.25, y1), xytext=(x0 + 0.25, y0), arrowprops=dict(arrowstyle='->', color=layer_colors[wkey], lw=1.8, connectionstyle='arc3,rad=0.05'))
-            wx = self.weights['edges'][wkey]['weights']
+            wx = self.weights['edges'][wkey]['lut'] if self.is_lut else self.weights['edges'][wkey]['weights']
             mx, mn = max(wx), min(wx)
             ax.text((x0 + x1) / 2 + dx, (y0 + y1) / 2 + dy, f'{wkey}\n[{mn:.2f}…{mx:.2f}]', ha='center', va='center', fontsize=7, color=layer_colors[wkey], bbox=dict(boxstyle='round,pad=0.2', fc='white', alpha=0.7, ec='none'))
         for lbl, x in [('Inputs', 0.0), ('Hidden', 1.5), ('Output', 3.0)]:
@@ -412,8 +508,9 @@ class KanVisualizer:
             end_c   = phase_boundaries[idx + 1] - 1
             phase_df = self.mse_df.iloc[start_c : end_c + 1]
             gs = phase_df['grid_size'].mode()[0]
+            num_basis = self.num_bins if self.is_lut else gs + self.order
             rows.append({
-                'Phase': idx + 1, 'Grid size': gs, 'Num basis': gs + self.order, 'Cycles': len(phase_df),
+                'Phase': idx + 1, 'Grid size': gs, 'Num basis': num_basis, 'Cycles': len(phase_df),
                 'Start train MSE': f"{phase_df['train_mse'].iloc[0]:.6f}", 'End train MSE': f"{phase_df['train_mse'].iloc[-1]:.6f}",
                 'End test MSE': f"{phase_df['test_mse'].iloc[-1]:.6f}" if self.has_test else 'N/A',
                 'MSE reduction %': f"{100*(phase_df['train_mse'].iloc[0] - phase_df['train_mse'].iloc[-1]) / phase_df['train_mse'].iloc[0]:.1f}%",
@@ -427,12 +524,20 @@ class KanVisualizer:
             pass
 
     def _kan_predict(self, x0, x1):
-        def sf(x_val, edge_name):
-            edge = self.weights['edges'][edge_name]
-            return evaluate_spline([x_val], edge['weights'], edge['grid'], self.order)[0]
-        h0 = sf(x0, 'w00') + sf(x1, 'w10')
-        h1 = sf(x0, 'w01') + sf(x1, 'w11')
-        return sf(h0, 'w20') + sf(h1, 'w21')
+        if self.is_lut:
+            def lf(x_val, edge_name):
+                edge = self.weights['edges'][edge_name]
+                return evaluate_lut([x_val], edge['lut'], edge['min_x'], edge['max_x'], self.num_bins)[0]
+            h0 = lf(x0, 'l00') + lf(x1, 'l10')
+            h1 = lf(x0, 'l01') + lf(x1, 'l11')
+            return lf(h0, 'l20') + lf(h1, 'l21')
+        else:
+            def sf(x_val, edge_name):
+                edge = self.weights['edges'][edge_name]
+                return evaluate_spline([x_val], edge['weights'], edge['grid'], self.order)[0]
+            h0 = sf(x0, 'w00') + sf(x1, 'w10')
+            h1 = sf(x0, 'w01') + sf(x1, 'w11')
+            return sf(h0, 'w20') + sf(h1, 'w21')
 
     def plot_pred_vs_true(self):
         train_pred_path = self.results_dir / f'{self.prefix}train_predictions.csv'

@@ -4,6 +4,9 @@
 ## Overview
 The KAN-CPN engine is an advanced machine learning and AI orchestration prototype that merges Kolmogorov-Arnold Networks (KAN) with the asynchronous execution model of Colored Petri Nets (CPN). By replacing traditional matrix multiplications with learnable B-splines on network edges, and managing state strictly through typed token passing over concurrent channels, it provides a highly decoupled, concurrent training environment. It exists to prove that complex, backpropagated machine learning workflows can be implemented in a lock-free, channel-driven Actor model without relying on shared memory.
 
+### Lookup Table (LUT) Engine Support
+This engine also features a Lookup Table (LUT) execution path that replaces continuous B-spline math with discrete, fixed-point array lookups (quantization). This enables faster inference and updates, mapping well to edge devices and parallel hardware. The network architecture natively supports switching between standard B-spline and LUT-based weights through configuration.
+
 ## Architecture / Design Notes
 The engine treats the neural network as a two-stroke Petri Net (Feed Forward and Backpropagation). 
 
@@ -158,6 +161,14 @@ cpn_kan/
 * **Educational Commenting (CRITICAL RULE):** You MUST add detailed, step-by-step comments to all generated or modified code. Explain *what* the code does and *why* specific Go features (like channels, struct tags, or pointers) are used.
 * **Error Handling:** Route errors to a dedicated error channel or log them explicitly. Never silently swallow errors.
 * **Naming Conventions:** Use `camelCase` for variables/functions and `PascalCase` for structs/interfaces. Use CPN terminology for components (e.g., `Place`, `Transition`, `Token`).
+
+## Development Environment & AI Engines
+This project was developed with the assistance of advanced AI engines, primarily **Claude** and **Gemini**, leveraging a pair-programming methodology to architect the concurrency model, implement mathematical components, and generate comprehensive documentation. The development process utilizes the Cosaint AI orchestration principles for agentic workflow management.
+
+## References
+* **Kolmogorov-Arnold Networks (KAN):** Inspired by the Kolmogorov-Arnold representation theorem, replacing fixed activation functions with learnable functions on the edges.
+* **Colored Petri Nets (CPN):** Utilized for asynchronous, token-based state management, enabling lock-free concurrent execution.
+* **Lookup Tables (LUT) & Quantization:** Applying fixed-point arithmetic and discrete binning for efficient hardware-level neural network inference.
 
 ## License
 This project is licensed under the Apache License, Version 2.0. See the [LICENSE.md](LICENSE.md) file for the full license text.

@@ -35,11 +35,13 @@ func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
 	fmt.Printf("║  Config file : %s\n", configPath)
 	fmt.Println("╠══════════════════════════════════════════════════════════════╣")
 	fmt.Printf("║  Architecture: %v\n", cfg.Network.Layers)
-	fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
-		cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
-	fmt.Printf("║  Adaptation  : minGridSize=%d  lrScale=%.2f  reduceThreshold=%.2f\n",
-		cfg.Splines.MinGridSize, cfg.Splines.LRScaleOnExtend, cfg.Splines.ReduceThreshold)
-	fmt.Printf("║  Cooldown    : gridCooldownCycles=%d\n", cfg.Splines.GridCooldown)
+	if cfg.Blueprint.Mode != "lut" {
+		fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
+			cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
+		fmt.Printf("║  Adaptation  : minGridSize=%d  lrScale=%.2f  reduceThreshold=%.2f\n",
+			cfg.Splines.MinGridSize, cfg.Splines.LRScaleOnExtend, cfg.Splines.ReduceThreshold)
+		fmt.Printf("║  Cooldown    : gridCooldownCycles=%d\n", cfg.Splines.GridCooldown)
+	}
 	fmt.Printf("║  Training    : lr=%.4f  maxCycles=%d  minCycles=%d\n",
 		cfg.Training.LearningRate, cfg.Training.MaxCycles, cfg.Training.MinCycles)
 	fmt.Printf("║  Data        : %s / %s\n", cfg.Data.Train, cfg.Data.Test)
@@ -306,7 +308,8 @@ func main() {
 		if edge.LutMaxX != nil {
 			maxX = *edge.LutMaxX
 		}
-		return NewLutWeights(bins, minX, maxX)
+		// Default to 12 bits precision for integer quantization scale shift
+		return NewLutWeights(bins, minX, maxX, 12)
 	}
 
 	initialLut00 := buildLut(edgeStates[0], 0.0, 1.0)
@@ -493,8 +496,13 @@ func main() {
 		}
 
 		if testRows != nil {
-			fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+			if cfg.Blueprint.Mode == "lut" {
+				fmt.Printf("[Cycle %d/%d | bins=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, testMSE, arrow, math.Abs(reduction))
+			} else {
+				fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+			}
 
 			if trainMSE > 0 && anyEdgeCanReduce(edgeStates) {
 				// Compute the average generalization gap over the rolling history window.
@@ -543,8 +551,13 @@ func main() {
 				}
 			}
 		} else {
-			fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+			if cfg.Blueprint.Mode == "lut" {
+				fmt.Printf("[Cycle %d/%d | bins=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, arrow, math.Abs(reduction))
+			} else {
+				fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+			}
 		}
 
 		if cycle >= cfg.Training.MinCycles && prevMSE > 0 {
@@ -560,8 +573,13 @@ func main() {
 							diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
 							diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
 					}
-					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
-						cycle, currentGridSize)
+					if cfg.Blueprint.Mode == "lut" {
+						fmt.Printf("[Converged at cycle %d on bins=%d] Extending bins...\n",
+							cycle, edgeStates[0].LutBins)
+					} else {
+						fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
+							cycle, currentGridSize)
+					}
 					edgeStates, extended := extendAllWeights(
 						edgeStates,
 						cfg.Splines.LRScaleOnExtend,
@@ -583,8 +601,13 @@ func main() {
 					continue
 				}
 				// Final convergence: grid is at maximum resolution
-				fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
-					cycle, currentGridSize)
+				if cfg.Blueprint.Mode == "lut" {
+					fmt.Printf("\n[Converged at cycle %d] bins=%d (maximum). Training complete.\n",
+						cycle, edgeStates[0].LutBins)
+				} else {
+					fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
+						cycle, currentGridSize)
+				}
 				converged = true
 				break
 			}
@@ -605,15 +628,28 @@ func main() {
 
 	fmt.Println("\n--- Final MSE History ---")
 	if testRows != nil {
-		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
-		for cycle := 1; cycle <= actualCycles; cycle++ {
-			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
-				continue
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", trainMSEHistory[0], testMSEHistory[0], edgeStates[0].LutBins)
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], edgeStates[0].LutBins)
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, bins=%d)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, edgeStates[0].LutBins)
 			}
-			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
-				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+		} else {
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+			}
 		}
 
 		gap := 0.0
@@ -631,14 +667,26 @@ func main() {
 		}
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
-		fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
-		for cycle := 1; cycle <= actualCycles; cycle++ {
-			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
-				continue
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Cycle 0 (initial):   %.6f  (bins=%d)\n", trainMSEHistory[0], edgeStates[0].LutBins)
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], edgeStates[0].LutBins)
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, bins=%d)\n", cycle, trainMSEHistory[cycle], reduction, edgeStates[0].LutBins)
 			}
-			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+		} else {
+			fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+			}
 		}
 
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
@@ -893,6 +941,128 @@ func runTrainingCycle(
 	return nil
 }
 
+type edgeLutWeightsExport struct {
+	MinX    float64   `json:"min_x"`
+	MaxX    float64   `json:"max_x"`
+	LUT     []float64 `json:"lut"`
+}
+
+type finalLutWeightsExport struct {
+	NumBins int                             `json:"num_bins"`
+	Edges   map[string]edgeLutWeightsExport `json:"edges"`
+}
+
+func writeFinalLutWeightsJSON(path string, l00, l01, l10, l11, l20, l21 *LutWeights) error {
+	exportEdge := func(lw *LutWeights) edgeLutWeightsExport {
+		multiplier := float64(int(1 << lw.ScaleShift))
+		minX := float64(lw.MinX) / multiplier
+		maxX := float64(lw.MaxX) / multiplier
+		
+		lut := make([]float64, len(lw.LUT))
+		for i, val := range lw.LUT {
+			lut[i] = float64(val) / multiplier
+		}
+		
+		return edgeLutWeightsExport{
+			MinX: minX,
+			MaxX: maxX,
+			LUT:  lut,
+		}
+	}
+
+	payload := finalLutWeightsExport{
+		NumBins: int(l00.NumBins),
+		Edges: map[string]edgeLutWeightsExport{
+			"l00": exportEdge(l00),
+			"l01": exportEdge(l01),
+			"l10": exportEdge(l10),
+			"l11": exportEdge(l11),
+			"l20": exportEdge(l20),
+			"l21": exportEdge(l21),
+		},
+	}
+
+	fmt.Printf("\n[Weights Export]\n")
+	fmt.Printf("  Layer 1: %d edges, bins=%d\n", 4, l00.NumBins)
+	
+	m20 := float64(int(1 << l20.ScaleShift))
+	fmt.Printf("  Layer 2: %d edges, domain=[%.4f, %.4f]\n", 2, float64(l20.MinX)/m20, float64(l20.MaxX)/m20)
+	fmt.Printf("  Results written to: %s\n", path)
+
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(payload)
+}
+
+func writeLutPredictionsCSV(
+	path string,
+	rows []csvRow,
+	l00, l01, l10, l11, l20, l21 *LutWeights,
+) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("failed to create predictions file: %w", err)
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	if err := writer.Write([]string{"x0", "x1", "y_actual", "y_predicted"}); err != nil {
+		return fmt.Errorf("failed to write predictions CSV header: %w", err)
+	}
+
+	for _, row := range rows {
+		m00 := float64(int(1 << l00.ScaleShift))
+		m10 := float64(int(1 << l10.ScaleShift))
+		m01 := float64(int(1 << l01.ScaleShift))
+		m11 := float64(int(1 << l11.ScaleShift))
+		m20 := float64(int(1 << l20.ScaleShift))
+		m21 := float64(int(1 << l21.ScaleShift))
+
+		// Scale float64 inputs to quantized int32 space
+		x0_00 := int32(math.Round(row.X[0] * m00))
+		x1_10 := int32(math.Round(row.X[1] * m10))
+		x0_01 := int32(math.Round(row.X[0] * m01))
+		x1_11 := int32(math.Round(row.X[1] * m11))
+
+		// Resolve Layer 1 lookup values
+		phi00 := l00.LUT[GetLutIndex(x0_00, l00.MinX, l00.MaxX, l00.NumBins)]
+		phi10 := l10.LUT[GetLutIndex(x1_10, l10.MinX, l10.MaxX, l10.NumBins)]
+		h0 := (float64(phi00) / m00) + (float64(phi10) / m10)
+
+		phi01 := l01.LUT[GetLutIndex(x0_01, l01.MinX, l01.MaxX, l01.NumBins)]
+		phi11 := l11.LUT[GetLutIndex(x1_11, l11.MinX, l11.MaxX, l11.NumBins)]
+		h1 := (float64(phi01) / m01) + (float64(phi11) / m11)
+
+		// Scale Layer 1 sums to next layer's scale
+		h0_20 := int32(math.Round(h0 * m20))
+		h1_21 := int32(math.Round(h1 * m21))
+
+		// Resolve Layer 2 prediction
+		phi20 := l20.LUT[GetLutIndex(h0_20, l20.MinX, l20.MaxX, l20.NumBins)]
+		phi21 := l21.LUT[GetLutIndex(h1_21, l21.MinX, l21.MaxX, l21.NumBins)]
+		pred := (float64(phi20) / m20) + (float64(phi21) / m21)
+
+		record := []string{
+			fmt.Sprintf("%.6f", row.X[0]),
+			fmt.Sprintf("%.6f", row.X[1]),
+			fmt.Sprintf("%.6f", row.Y),
+			fmt.Sprintf("%.6f", pred),
+		}
+
+		if err := writer.Write(record); err != nil {
+			return fmt.Errorf("failed to write predictions CSV row: %w", err)
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
+}
 func readWeightSnapshot(reads chan<- WeightReadRequest) *SplineWeights {
 	inbox := make(chan *SplineWeights, 1)
 	reads <- WeightReadRequest{ReplyTo: inbox}
@@ -918,13 +1088,36 @@ func computeMSELut(rows []csvRow, l00, l01, l10, l11, l20, l21 *LutWeights) floa
 	}
 	sum := 0.0
 	for _, row := range rows {
-		h0 := l00.LUT[GetLutIndex(row.X[0], l00.MinX, l00.MaxX, l00.NumBins)] +
-			l10.LUT[GetLutIndex(row.X[1], l10.MinX, l10.MaxX, l10.NumBins)]
-		h1 := l01.LUT[GetLutIndex(row.X[0], l01.MinX, l01.MaxX, l01.NumBins)] +
-			l11.LUT[GetLutIndex(row.X[1], l11.MinX, l11.MaxX, l11.NumBins)]
+		m00 := float64(int(1 << l00.ScaleShift))
+		m10 := float64(int(1 << l10.ScaleShift))
+		m01 := float64(int(1 << l01.ScaleShift))
+		m11 := float64(int(1 << l11.ScaleShift))
+		m20 := float64(int(1 << l20.ScaleShift))
+		m21 := float64(int(1 << l21.ScaleShift))
 
-		pred := l20.LUT[GetLutIndex(h0, l20.MinX, l20.MaxX, l20.NumBins)] +
-			l21.LUT[GetLutIndex(h1, l21.MinX, l21.MaxX, l21.NumBins)]
+		// Scale float64 inputs to quantized int32 space
+		x0_00 := int32(math.Round(row.X[0] * m00))
+		x1_10 := int32(math.Round(row.X[1] * m10))
+		x0_01 := int32(math.Round(row.X[0] * m01))
+		x1_11 := int32(math.Round(row.X[1] * m11))
+
+		// Resolve Layer 1 lookup values
+		phi00 := l00.LUT[GetLutIndex(x0_00, l00.MinX, l00.MaxX, l00.NumBins)]
+		phi10 := l10.LUT[GetLutIndex(x1_10, l10.MinX, l10.MaxX, l10.NumBins)]
+		h0 := (float64(phi00) / m00) + (float64(phi10) / m10)
+
+		phi01 := l01.LUT[GetLutIndex(x0_01, l01.MinX, l01.MaxX, l01.NumBins)]
+		phi11 := l11.LUT[GetLutIndex(x1_11, l11.MinX, l11.MaxX, l11.NumBins)]
+		h1 := (float64(phi01) / m01) + (float64(phi11) / m11)
+
+		// Scale Layer 1 sums to next layer's scale
+		h0_20 := int32(math.Round(h0 * m20))
+		h1_21 := int32(math.Round(h1 * m21))
+
+		// Resolve Layer 2 prediction
+		phi20 := l20.LUT[GetLutIndex(h0_20, l20.MinX, l20.MaxX, l20.NumBins)]
+		phi21 := l21.LUT[GetLutIndex(h1_21, l21.MinX, l21.MaxX, l21.NumBins)]
+		pred := (float64(phi20) / m20) + (float64(phi21) / m21)
 
 		diff := row.Y - pred
 		sum += diff * diff
@@ -1004,12 +1197,24 @@ func writeResultsOutputs(
 	// We query the final weight snapshots from each edge actor (P_W place goroutine) once here.
 	// This reduces overhead from repeated channel requests and ensures all export formats
 	// share the exact same snapshot, even as background state transitions complete.
-	w00 := readWeightSnapshot(pw00Reads)
-	w01 := readWeightSnapshot(pw01Reads)
-	w10 := readWeightSnapshot(pw10Reads)
-	w11 := readWeightSnapshot(pw11Reads)
-	w20 := readWeightSnapshot(pw20Reads)
-	w21 := readWeightSnapshot(pw21Reads)
+	var w00, w01, w10, w11, w20, w21 *SplineWeights
+	var l00, l01, l10, l11, l20, l21 *LutWeights
+	
+	if cfg.Blueprint.Mode == "lut" {
+		l00 = readLutSnapshot(pw00Reads)
+		l01 = readLutSnapshot(pw01Reads)
+		l10 = readLutSnapshot(pw10Reads)
+		l11 = readLutSnapshot(pw11Reads)
+		l20 = readLutSnapshot(pw20Reads)
+		l21 = readLutSnapshot(pw21Reads)
+	} else {
+		w00 = readWeightSnapshot(pw00Reads)
+		w01 = readWeightSnapshot(pw01Reads)
+		w10 = readWeightSnapshot(pw10Reads)
+		w11 = readWeightSnapshot(pw11Reads)
+		w20 = readWeightSnapshot(pw20Reads)
+		w21 = readWeightSnapshot(pw21Reads)
+	}
 
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
@@ -1020,22 +1225,40 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveWeights {
 		finalWeightsPath := resultPath(resultsDir, prefix, "final_weights.json")
-		if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeFinalLutWeightsJSON(finalWeightsPath, l00, l01, l10, l11, l20, l21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+			}
+		} else {
+			if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, w00, w01, w10, w11, w20, w21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+			}
 		}
 	}
 
 	if cfg.Output.SaveTest && hasTest && len(testRows) > 0 {
 		testPredPath := resultPath(resultsDir, prefix, "test_predictions.csv")
-		if err := writePredictionsCSV(testPredPath, testRows, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeLutPredictionsCSV(testPredPath, testRows, l00, l01, l10, l11, l20, l21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+			}
+		} else {
+			if err := writePredictionsCSV(testPredPath, testRows, w00, w01, w10, w11, w20, w21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+			}
 		}
 	}
 
 	if cfg.Output.SaveTrain && len(rows) > 0 {
 		trainPredPath := resultPath(resultsDir, prefix, "train_predictions.csv")
-		if err := writePredictionsCSV(trainPredPath, rows, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeLutPredictionsCSV(trainPredPath, rows, l00, l01, l10, l11, l20, l21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+			}
+		} else {
+			if err := writePredictionsCSV(trainPredPath, rows, w00, w01, w10, w11, w20, w21); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+			}
 		}
 	}
 

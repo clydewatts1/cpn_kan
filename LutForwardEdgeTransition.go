@@ -37,8 +37,22 @@ func (t *LutForwardEdgeTransition) Run(
 		lw := <-pwInbox
 
 		x := token.X[0]
-		idx := GetLutIndex(x, lw.MinX, lw.MaxX, lw.NumBins)
-		phiVal := lw.LUT[idx]
+		
+		// Educational Comment for Beginner Go Programmers:
+		// We calculate the multiplier using a bitwise shift (1 << lw.ScaleShift).
+		// Since lw.ScaleShift is a uint8 and we cannot shift float64 directly, we first
+		// convert it to int, compute the shift, and then convert to float64.
+		multiplier := float64(int(1 << lw.ScaleShift))
+		
+		// Convert continuous input x to quantized fixed-point integer
+		xInt := int32(x * multiplier)
+		
+		// Get index using pure integer lookup arithmetic
+		idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
+		phiValInt := lw.LUT[idx]
+		
+		// Scale the quantized integer activation back to continuous float64 representation
+		phiVal := float64(phiValInt) / multiplier
 
 		if vaultIngress != nil {
 			vaultIngress <- Envelope{

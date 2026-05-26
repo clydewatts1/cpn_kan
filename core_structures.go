@@ -94,9 +94,15 @@ type WeightReadRequest struct {
 
 // WeightUpdateRequest is the "write" message T6 sends to P_W after computing
 // the gradient. P_W replaces its internal weights and acknowledges.
+//
+// Educational Comment for Beginner Go Programmers:
+// Struct fields represent properties of a data packet. Here, we add NewLutWeights
+// as an []int32 slice to carry the newly computed quantized integer LUT weights
+// from our LUT backprop actor back to the place.
 type WeightUpdateRequest struct {
-	NewWeights []float64
-	// IsLut specifies if the NewWeights are for LUT bins instead of B-spline control points.
+	NewWeights    []float64
+	NewLutWeights []int32
+	// IsLut specifies if the NewWeights / NewLutWeights are for LUT bins instead of B-spline control points.
 	IsLut bool
 	// ReplyTo receives 'true' once P_W has committed the update.
 	ReplyTo chan bool

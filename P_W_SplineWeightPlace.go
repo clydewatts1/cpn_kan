@@ -64,11 +64,15 @@ func P_W_SplineWeightPlace(
 				continue
 			}
 			if req.ReplyToLut != nil {
+				// Educational Comment for Beginner Go Programmers:
+				// Deep copying is critical in concurrent Go programs. Here we copy the LUT slice
+				// to a new slice to prevent other goroutines from modifying the internal Place state.
 				snapshotLut := LutWeights{
-					LUT:     append([]float64{}, currentLut.LUT...),
-					MinX:    currentLut.MinX,
-					MaxX:    currentLut.MaxX,
-					NumBins: currentLut.NumBins,
+					NumBins:    currentLut.NumBins,
+					MinX:       currentLut.MinX,
+					MaxX:       currentLut.MaxX,
+					ScaleShift: currentLut.ScaleShift,
+					LUT:        append([]int32{}, currentLut.LUT...),
 				}
 				req.ReplyToLut <- &snapshotLut
 			} else {
@@ -90,7 +94,7 @@ func P_W_SplineWeightPlace(
 				continue
 			}
 			if req.IsLut {
-				currentLut.LUT = append([]float64{}, req.NewWeights...)
+				currentLut.LUT = append([]int32{}, req.NewLutWeights...)
 			} else {
 				current.Weights = append([]float64{}, req.NewWeights...)
 			}
@@ -136,7 +140,7 @@ func P_W_SplineWeightPlace(
 			}
 
 			current = newSW
-			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX)
+			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
 
 			// Educational Comment for Beginner Go Programmers:
 			// Gated under logf to prevent noise during grid updates.
@@ -195,7 +199,7 @@ func P_W_SplineWeightPlace(
 
 			oldSize := len(current.Weights)
 			current = newSW
-			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX)
+			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
 			// Educational Comment for Beginner Go Programmers:
 			// Gated under logf to prevent noise during grid updates.
 			logf("[P_W%d] Grid reduced: %d → %d basis weights\n",
