@@ -18,6 +18,7 @@ package main
 func P_W_SplineWeightPlace(
 	featureID int,
 	initial SplineWeights,
+	initialLut *LutWeights,
 	reads <-chan WeightReadRequest,
 	updates <-chan WeightUpdateRequest,
 	extends <-chan GridExtendRequest,
@@ -31,6 +32,10 @@ func P_W_SplineWeightPlace(
 		MinX:    initial.MinX,
 		MaxX:    initial.MaxX,
 	}
+
+	// The current LUT weights for the parallel execution path.
+	currentLut := initialLut
+
 
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
@@ -58,14 +63,24 @@ func P_W_SplineWeightPlace(
 				reads = nil
 				continue
 			}
-			snapshot := SplineWeights{
-				Grid:    append([]float64{}, current.Grid...),
-				Weights: append([]float64{}, current.Weights...),
-				Order:   current.Order,
-				MinX:    current.MinX,
-				MaxX:    current.MaxX,
+			if req.ReplyToLut != nil {
+				snapshotLut := LutWeights{
+					LUT:     append([]float64{}, currentLut.LUT...),
+					MinX:    currentLut.MinX,
+					MaxX:    currentLut.MaxX,
+					NumBins: currentLut.NumBins,
+				}
+				req.ReplyToLut <- &snapshotLut
+			} else {
+				snapshot := SplineWeights{
+					Grid:    append([]float64{}, current.Grid...),
+					Weights: append([]float64{}, current.Weights...),
+					Order:   current.Order,
+					MinX:    current.MinX,
+					MaxX:    current.MaxX,
+				}
+				req.ReplyTo <- &snapshot
 			}
-			req.ReplyTo <- &snapshot
 
 		// EVENT B: T6 has computed a gradient and wants to write new weights.
 		// We replace the internal slice and acknowledge so T6 can move on.
@@ -74,7 +89,11 @@ func P_W_SplineWeightPlace(
 				updates = nil
 				continue
 			}
-			current.Weights = append([]float64{}, req.NewWeights...)
+			if req.IsLut {
+				currentLut.LUT = append([]float64{}, req.NewWeights...)
+			} else {
+				current.Weights = append([]float64{}, req.NewWeights...)
+			}
 			// Educational Comment for Beginner Go Programmers:
 			// Gate this verbose weights update log under logf.
 			logf("[P_W%d: Weight Place] Weights updated.\n", featureID)
@@ -117,6 +136,7 @@ func P_W_SplineWeightPlace(
 			}
 
 			current = newSW
+			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX)
 
 			// Educational Comment for Beginner Go Programmers:
 			// Gated under logf to prevent noise during grid updates.
@@ -175,6 +195,7 @@ func P_W_SplineWeightPlace(
 
 			oldSize := len(current.Weights)
 			current = newSW
+			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX)
 			// Educational Comment for Beginner Go Programmers:
 			// Gated under logf to prevent noise during grid updates.
 			logf("[P_W%d] Grid reduced: %d → %d basis weights\n",

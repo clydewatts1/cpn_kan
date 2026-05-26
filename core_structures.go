@@ -85,18 +85,19 @@ type SplineWeights struct {
 	MaxX    float64
 }
 
-// WeightReadRequest is the "read" message sent to a P_W SplineWeightPlace.
-// Both T4 (forward) and T6 (backward) send this to get the current weights.
-// It is always a peek — reading weights never removes them from the Place.
 type WeightReadRequest struct {
-	// ReplyTo is where P_W will send a snapshot of the current weights.
+	// ReplyTo is where P_W will send a snapshot of the current SplineWeights.
 	ReplyTo chan *SplineWeights
+	// ReplyToLut is where P_W will send a snapshot of the current LutWeights.
+	ReplyToLut chan *LutWeights
 }
 
 // WeightUpdateRequest is the "write" message T6 sends to P_W after computing
 // the gradient. P_W replaces its internal weights and acknowledges.
 type WeightUpdateRequest struct {
 	NewWeights []float64
+	// IsLut specifies if the NewWeights are for LUT bins instead of B-spline control points.
+	IsLut bool
 	// ReplyTo receives 'true' once P_W has committed the update.
 	ReplyTo chan bool
 }

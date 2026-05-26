@@ -55,15 +55,30 @@ func isOverridden(cfg *Config, edgeID string) bool {
 }
 
 func printResolvedEdgeConfigs(cfg *Config, edges [6]ResolvedEdgeConfig) {
-	fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR")
-	fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------")
-	for _, e := range edges {
-		marker := ""
-		if isOverridden(cfg, e.EdgeID) {
-			marker = " *"
+	if cfg.Blueprint.Mode == "lut" {
+		// In LUT mode, GridSize and Order are B-spline concepts that don't apply.
+		// The meaningful capacity parameter is LutBins — the number of discrete memory slots.
+		fmt.Println("[Edge Config]  EdgeID   LutBins  LR")
+		fmt.Println("[Edge Config]  ------   -------  ----------")
+		for _, e := range edges {
+			marker := ""
+			if isOverridden(cfg, e.EdgeID) {
+				marker = " *"
+			}
+			fmt.Printf("[Edge Config]  %-6s   %-7d  %.6f%s\n",
+				e.EdgeID, e.LutBins, e.LearningRate, marker)
 		}
-		fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f%s\n",
-			e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, marker)
+	} else {
+		fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR")
+		fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------")
+		for _, e := range edges {
+			marker := ""
+			if isOverridden(cfg, e.EdgeID) {
+				marker = " *"
+			}
+			fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f%s\n",
+				e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, marker)
+		}
 	}
 	fmt.Println("[Edge Config]  * = overridden from default")
 }
@@ -280,6 +295,27 @@ func main() {
 	initialW20 := NewSplineWeights(edgeStates[4].GridSize, edgeStates[4].Order, h0DomainMin, h0DomainMax)
 	initialW21 := NewSplineWeights(edgeStates[5].GridSize, edgeStates[5].Order, h1DomainMin, h1DomainMax)
 
+	buildLut := func(edge ResolvedEdgeConfig, minX, maxX float64) *LutWeights {
+		bins := edge.LutBins
+		if bins == 0 {
+			bins = 256
+		}
+		if edge.LutMinX != nil {
+			minX = *edge.LutMinX
+		}
+		if edge.LutMaxX != nil {
+			maxX = *edge.LutMaxX
+		}
+		return NewLutWeights(bins, minX, maxX)
+	}
+
+	initialLut00 := buildLut(edgeStates[0], 0.0, 1.0)
+	initialLut01 := buildLut(edgeStates[1], 0.0, 1.0)
+	initialLut10 := buildLut(edgeStates[2], 0.0, 1.0)
+	initialLut11 := buildLut(edgeStates[3], 0.0, 1.0)
+	initialLut20 := buildLut(edgeStates[4], h0DomainMin, h0DomainMax)
+	initialLut21 := buildLut(edgeStates[5], h1DomainMin, h1DomainMax)
+
 	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
 	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
 
@@ -329,12 +365,12 @@ func main() {
 	pw21Extends := make(chan GridExtendRequest, 1)
 	pw21Reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, initialW00, pw00Reads, pw00Updates, pw00Extends, pw00Reduces)
-	go P_W_SplineWeightPlace(1, initialW01, pw01Reads, pw01Updates, pw01Extends, pw01Reduces)
-	go P_W_SplineWeightPlace(2, initialW10, pw10Reads, pw10Updates, pw10Extends, pw10Reduces)
-	go P_W_SplineWeightPlace(3, initialW11, pw11Reads, pw11Updates, pw11Extends, pw11Reduces)
-	go P_W_SplineWeightPlace(4, initialW20, pw20Reads, pw20Updates, pw20Extends, pw20Reduces)
-	go P_W_SplineWeightPlace(5, initialW21, pw21Reads, pw21Updates, pw21Extends, pw21Reduces)
+	go P_W_SplineWeightPlace(0, initialW00, initialLut00, pw00Reads, pw00Updates, pw00Extends, pw00Reduces)
+	go P_W_SplineWeightPlace(1, initialW01, initialLut01, pw01Reads, pw01Updates, pw01Extends, pw01Reduces)
+	go P_W_SplineWeightPlace(2, initialW10, initialLut10, pw10Reads, pw10Updates, pw10Extends, pw10Reduces)
+	go P_W_SplineWeightPlace(3, initialW11, initialLut11, pw11Reads, pw11Updates, pw11Extends, pw11Reduces)
+	go P_W_SplineWeightPlace(4, initialW20, initialLut20, pw20Reads, pw20Updates, pw20Extends, pw20Reduces)
+	go P_W_SplineWeightPlace(5, initialW21, initialLut21, pw21Reads, pw21Updates, pw21Extends, pw21Reduces)
 
 	actualCycles := 0
 	converged := false
@@ -369,26 +405,60 @@ func main() {
 			pw20Updates,
 			pw21Reads,
 			pw21Updates,
+			cfg.Blueprint.Mode,
 		)
 		if err != nil {
 			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
 			return
 		}
 
-		cycleW00 := readWeightSnapshot(pw00Reads)
-		cycleW01 := readWeightSnapshot(pw01Reads)
-		cycleW10 := readWeightSnapshot(pw10Reads)
-		cycleW11 := readWeightSnapshot(pw11Reads)
-		cycleW20 := readWeightSnapshot(pw20Reads)
-		cycleW21 := readWeightSnapshot(pw21Reads)
+		// After each cycle, snapshot the learned weights and evaluate MSE.
+		// In "lut" mode we read the LUT bins; in "bspline" mode we read the B-spline knots.
+		// cycleW* are declared here at outer scope so the grid-adapt diagnostic functions below
+		// can access them in bspline mode. In lut mode they remain nil and are never used.
+		var cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21 *SplineWeights
+		var trainMSE float64
+		if cfg.Blueprint.Mode == "lut" {
+			cycleLut00 := readLutSnapshot(pw00Reads)
+			cycleLut01 := readLutSnapshot(pw01Reads)
+			cycleLut10 := readLutSnapshot(pw10Reads)
+			cycleLut11 := readLutSnapshot(pw11Reads)
+			cycleLut20 := readLutSnapshot(pw20Reads)
+			cycleLut21 := readLutSnapshot(pw21Reads)
+			trainMSE = computeMSELut(rows, cycleLut00, cycleLut01, cycleLut10, cycleLut11, cycleLut20, cycleLut21)
+		} else {
+			cycleW00 = readWeightSnapshot(pw00Reads)
+			cycleW01 = readWeightSnapshot(pw01Reads)
+			cycleW10 = readWeightSnapshot(pw10Reads)
+			cycleW11 = readWeightSnapshot(pw11Reads)
+			cycleW20 = readWeightSnapshot(pw20Reads)
+			cycleW21 = readWeightSnapshot(pw21Reads)
+			trainMSE = computeMSE(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+		}
 
-		trainMSE := computeMSE(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 		trainMSEHistory[cycle] = trainMSE
 		gridSizeHistory[cycle] = currentGridSize
 
+
 		var testMSE float64
 		if testRows != nil {
-			testMSE = computeMSE(testRows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+			if cfg.Blueprint.Mode == "lut" {
+				cycleLut00 := readLutSnapshot(pw00Reads)
+				cycleLut01 := readLutSnapshot(pw01Reads)
+				cycleLut10 := readLutSnapshot(pw10Reads)
+				cycleLut11 := readLutSnapshot(pw11Reads)
+				cycleLut20 := readLutSnapshot(pw20Reads)
+				cycleLut21 := readLutSnapshot(pw21Reads)
+				testMSE = computeMSELut(testRows, cycleLut00, cycleLut01, cycleLut10, cycleLut11, cycleLut20, cycleLut21)
+			} else {
+				cycleW00 := readWeightSnapshot(pw00Reads)
+				cycleW01 := readWeightSnapshot(pw01Reads)
+				cycleW10 := readWeightSnapshot(pw10Reads)
+				cycleW11 := readWeightSnapshot(pw11Reads)
+				cycleW20 := readWeightSnapshot(pw20Reads)
+				cycleW21 := readWeightSnapshot(pw21Reads)
+				testMSE = computeMSE(testRows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+			}
 			testMSEHistory[cycle] = testMSE
 
 			// If testing data is available and training loss is positive, calculate the generalization gap.
@@ -441,11 +511,13 @@ func main() {
 				}
 
 				if avgGap > cfg.Splines.ReduceThreshold && canGridAdapt {
-					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
-					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
-						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
-						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
-						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+					if cfg.Blueprint.Mode != "lut" {
+						diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+						fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
+							cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
+							diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
+							diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+					}
 
 					// Print the current gap alongside the rolling average to make it clear that the trigger is gated.
 					fmt.Printf("[Overfitting at cycle %d] rolling avgGap=%.2f%% (current genGap=%.2f%%) > threshold=%.2f%%. Reducing grid...\n",
@@ -481,11 +553,13 @@ func main() {
 				// Three-way branch: grid extend, continue training, or final convergence
 				if anyEdgeCanExtend(edgeStates) && canGridAdapt {
 					// Grid extension: extend to finer resolution and continue training
-					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
-					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
-						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
-						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
-						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+					if cfg.Blueprint.Mode != "lut" {
+						diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+						fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
+							cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
+							diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
+							diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+					}
 					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
 						cycle, currentGridSize)
 					edgeStates, extended := extendAllWeights(
@@ -548,7 +622,13 @@ func main() {
 		}
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
 		fmt.Printf("Final test  MSE: %.6f\n", finalTest)
-		fmt.Printf("Final gridSize: %d\n", finalGrid)
+		if cfg.Blueprint.Mode == "lut" {
+			// In LUT mode, report the bin count — the actual capacity parameter.
+			// GridSize is a B-spline concept and is not meaningful here.
+			fmt.Printf("Final lut_bins: %d\n", edgeStates[0].LutBins)
+		} else {
+			fmt.Printf("Final gridSize: %d\n", finalGrid)
+		}
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
 		fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
@@ -562,7 +642,11 @@ func main() {
 		}
 
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
-		fmt.Printf("Final gridSize: %d\n", finalGrid)
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Final lut_bins: %d\n", edgeStates[0].LutBins)
+		} else {
+			fmt.Printf("Final gridSize: %d\n", finalGrid)
+		}
 	}
 
 	// Pass weight read channels to writeResultsOutputs.
@@ -638,6 +722,7 @@ func runTrainingCycle(
 	pw20Updates chan WeightUpdateRequest,
 	pw21Reads chan WeightReadRequest,
 	pw21Updates chan WeightUpdateRequest,
+	mode string,
 ) error {
 	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
 
@@ -698,28 +783,6 @@ func runTrainingCycle(
 	pGradRequests := make(chan GradientRequest, 20)
 	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
 
-	// Layer-1 forward edges read feature micro-tokens from S3 and write into hidden fan-in places.
-	t4_00 := NewForwardEdgeTransition(0, 0, "T4_00")
-	t4_01 := NewForwardEdgeTransition(0, 1, "T4_01")
-	t4_10 := NewForwardEdgeTransition(1, 0, "T4_10")
-	t4_11 := NewForwardEdgeTransition(1, 1, "T4_11")
-
-	// Layer-2 forward edges read hidden activations from P_H, preserve raw h in the hidden vault,
-	// and send phi(h) into the output aggregation place.
-	t5_00 := NewForwardEdgeTransition(0, 0, "T5_00")
-	t5_10 := NewForwardEdgeTransition(1, 0, "T5_10")
-
-	// Layer-2 backprop uses the hidden vault as its basis-input source because those weights are
-	// defined over hidden activations h, not over the original S10 input vector.
-	t7_20 := NewBackpropEdgeTransition(0, 0, "T7_20", edges[4].LearningRate, edges[4].GridSize, edges[4].Order)
-	t7_21 := NewBackpropEdgeTransition(0, 1, "T7_21", edges[5].LearningRate, edges[5].GridSize, edges[5].Order)
-
-	// Layer-1 backprop uses the original input vector from S10, so inputIndex selects x0 or x1.
-	t7_00 := NewBackpropEdgeTransition(0, 0, "T7_00", edges[0].LearningRate, edges[0].GridSize, edges[0].Order)
-	t7_01 := NewBackpropEdgeTransition(0, 1, "T7_01", edges[1].LearningRate, edges[1].GridSize, edges[1].Order)
-	t7_10 := NewBackpropEdgeTransition(1, 0, "T7_10", edges[2].LearningRate, edges[2].GridSize, edges[2].Order)
-	t7_11 := NewBackpropEdgeTransition(1, 1, "T7_11", edges[3].LearningRate, edges[3].GridSize, edges[3].Order)
-
 	var wg sync.WaitGroup
 	wg.Add(2)
 	wg.Add(4)
@@ -731,23 +794,73 @@ func runTrainingCycle(
 	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
 	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
 
-	go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, nil, totalRows, &wg)
-	go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, nil, totalRows, &wg)
-	go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, nil, totalRows, &wg)
-	go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, nil, totalRows, &wg)
+	if mode == "lut" {
+		t4_00 := NewLutForwardEdgeTransition(0, 0, "T4_00")
+		t4_01 := NewLutForwardEdgeTransition(0, 1, "T4_01")
+		t4_10 := NewLutForwardEdgeTransition(1, 0, "T4_10")
+		t4_11 := NewLutForwardEdgeTransition(1, 1, "T4_11")
 
-	go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
-	go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
+		t5_00 := NewLutForwardEdgeTransition(0, 0, "T5_00")
+		t5_10 := NewLutForwardEdgeTransition(1, 0, "T5_10")
+
+		t7_20 := NewLutBackpropEdgeTransition(0, 0, "T7_20", edges[4].LearningRate)
+		t7_21 := NewLutBackpropEdgeTransition(0, 1, "T7_21", edges[5].LearningRate)
+
+		t7_00 := NewLutBackpropEdgeTransition(0, 0, "T7_00", edges[0].LearningRate)
+		t7_01 := NewLutBackpropEdgeTransition(0, 1, "T7_01", edges[1].LearningRate)
+		t7_10 := NewLutBackpropEdgeTransition(1, 0, "T7_10", edges[2].LearningRate)
+		t7_11 := NewLutBackpropEdgeTransition(1, 1, "T7_11", edges[3].LearningRate)
+
+		go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, nil, totalRows, &wg)
+		go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, nil, totalRows, &wg)
+		go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, nil, totalRows, &wg)
+		go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, nil, totalRows, &wg)
+
+		go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
+		go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
+
+		go t7_20.Run(pLossRequests, nil, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
+		go t7_21.Run(pLossRequests, nil, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
+
+		go t7_00.Run(nil, pGradRequests, s10Requests, pw00Reads, pw00Updates, nil, totalRows, &wg)
+		go t7_01.Run(nil, pGradRequests, s10Requests, pw01Reads, pw01Updates, nil, totalRows, &wg)
+		go t7_10.Run(nil, pGradRequests, s10Requests, pw10Reads, pw10Updates, nil, totalRows, &wg)
+		go t7_11.Run(nil, pGradRequests, s10Requests, pw11Reads, pw11Updates, nil, totalRows, &wg)
+	} else {
+		t4_00 := NewForwardEdgeTransition(0, 0, "T4_00")
+		t4_01 := NewForwardEdgeTransition(0, 1, "T4_01")
+		t4_10 := NewForwardEdgeTransition(1, 0, "T4_10")
+		t4_11 := NewForwardEdgeTransition(1, 1, "T4_11")
+
+		t5_00 := NewForwardEdgeTransition(0, 0, "T5_00")
+		t5_10 := NewForwardEdgeTransition(1, 0, "T5_10")
+
+		t7_20 := NewBackpropEdgeTransition(0, 0, "T7_20", edges[4].LearningRate, edges[4].GridSize, edges[4].Order)
+		t7_21 := NewBackpropEdgeTransition(0, 1, "T7_21", edges[5].LearningRate, edges[5].GridSize, edges[5].Order)
+
+		t7_00 := NewBackpropEdgeTransition(0, 0, "T7_00", edges[0].LearningRate, edges[0].GridSize, edges[0].Order)
+		t7_01 := NewBackpropEdgeTransition(0, 1, "T7_01", edges[1].LearningRate, edges[1].GridSize, edges[1].Order)
+		t7_10 := NewBackpropEdgeTransition(1, 0, "T7_10", edges[2].LearningRate, edges[2].GridSize, edges[2].Order)
+		t7_11 := NewBackpropEdgeTransition(1, 1, "T7_11", edges[3].LearningRate, edges[3].GridSize, edges[3].Order)
+
+		go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, nil, totalRows, &wg)
+		go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, nil, totalRows, &wg)
+		go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, nil, totalRows, &wg)
+		go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, nil, totalRows, &wg)
+
+		go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
+		go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
+
+		go t7_20.Run(pLossRequests, nil, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
+		go t7_21.Run(pLossRequests, nil, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
+
+		go t7_00.Run(nil, pGradRequests, s10Requests, pw00Reads, pw00Updates, nil, totalRows, &wg)
+		go t7_01.Run(nil, pGradRequests, s10Requests, pw01Reads, pw01Updates, nil, totalRows, &wg)
+		go t7_10.Run(nil, pGradRequests, s10Requests, pw10Reads, pw10Updates, nil, totalRows, &wg)
+		go t7_11.Run(nil, pGradRequests, s10Requests, pw11Reads, pw11Updates, nil, totalRows, &wg)
+	}
 
 	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
-
-	go t7_20.Run(pLossRequests, nil, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
-	go t7_21.Run(pLossRequests, nil, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
-
-	go t7_00.Run(nil, pGradRequests, s10Requests, pw00Reads, pw00Updates, nil, totalRows, &wg)
-	go t7_01.Run(nil, pGradRequests, s10Requests, pw01Reads, pw01Updates, nil, totalRows, &wg)
-	go t7_10.Run(nil, pGradRequests, s10Requests, pw10Reads, pw10Updates, nil, totalRows, &wg)
-	go t7_11.Run(nil, pGradRequests, s10Requests, pw11Reads, pw11Updates, nil, totalRows, &wg)
 
 	wg.Wait()
 
@@ -784,6 +897,39 @@ func readWeightSnapshot(reads chan<- WeightReadRequest) *SplineWeights {
 	inbox := make(chan *SplineWeights, 1)
 	reads <- WeightReadRequest{ReplyTo: inbox}
 	return <-inbox
+}
+
+// readLutSnapshot requests the current LutWeights state from a weight place goroutine.
+// It sends a WeightReadRequest with a non-nil ReplyToLut channel so the place actor
+// knows to return a LUT snapshot rather than B-spline weights.
+func readLutSnapshot(reads chan<- WeightReadRequest) *LutWeights {
+	inbox := make(chan *LutWeights, 1)
+	reads <- WeightReadRequest{ReplyToLut: inbox}
+	return <-inbox
+}
+
+// computeMSELut evaluates the fixed 2-2-1 KAN network using discrete LUT bin lookups
+// instead of continuous B-spline evaluation.
+// Network topology: h0 = phi_00(x0) + phi_10(x1), h1 = phi_01(x0) + phi_11(x1)
+//                  out = phi_20(h0) + phi_21(h1)
+func computeMSELut(rows []csvRow, l00, l01, l10, l11, l20, l21 *LutWeights) float64 {
+	if len(rows) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for _, row := range rows {
+		h0 := l00.LUT[GetLutIndex(row.X[0], l00.MinX, l00.MaxX, l00.NumBins)] +
+			l10.LUT[GetLutIndex(row.X[1], l10.MinX, l10.MaxX, l10.NumBins)]
+		h1 := l01.LUT[GetLutIndex(row.X[0], l01.MinX, l01.MaxX, l01.NumBins)] +
+			l11.LUT[GetLutIndex(row.X[1], l11.MinX, l11.MaxX, l11.NumBins)]
+
+		pred := l20.LUT[GetLutIndex(h0, l20.MinX, l20.MaxX, l20.NumBins)] +
+			l21.LUT[GetLutIndex(h1, l21.MinX, l21.MaxX, l21.NumBins)]
+
+		diff := row.Y - pred
+		sum += diff * diff
+	}
+	return sum / float64(len(rows))
 }
 
 type edgeWeightsExport struct {

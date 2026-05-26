@@ -12,6 +12,7 @@ type BlueprintConfig struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
 	Version     string `yaml:"version"`
+	Mode        string `yaml:"mode"` // Toggle between "bspline" and "lut"
 }
 
 type NetworkConfig struct {
@@ -81,6 +82,9 @@ type EdgeOverrideConfig struct {
 	MaxGridSize  *int     `yaml:"max_grid_size"`
 	MinGridSize  *int     `yaml:"min_grid_size"`
 	LearningRate *float64 `yaml:"learning_rate"`
+	LutBins      *int     `yaml:"lut_bins"`
+	LutMinX      *float64 `yaml:"lut_min_x"`
+	LutMaxX      *float64 `yaml:"lut_max_x"`
 }
 
 // ResolvedEdgeConfig is the fully merged runtime config for one edge.
@@ -91,6 +95,9 @@ type ResolvedEdgeConfig struct {
 	MaxGridSize  int
 	MinGridSize  int
 	LearningRate float64
+	LutBins      int
+	LutMinX      *float64
+	LutMaxX      *float64
 	EdgeID       string
 }
 
@@ -132,6 +139,15 @@ func ResolveEdge(cfg *Config, edgeID string) ResolvedEdgeConfig {
 		if override.LearningRate != nil {
 			resolved.LearningRate = *override.LearningRate
 		}
+		if override.LutBins != nil {
+			resolved.LutBins = *override.LutBins
+		}
+		if override.LutMinX != nil {
+			resolved.LutMinX = override.LutMinX
+		}
+		if override.LutMaxX != nil {
+			resolved.LutMaxX = override.LutMaxX
+		}
 	}
 
 	return resolved
@@ -162,6 +178,13 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func validateConfig(cfg *Config) error {
+	if cfg.Blueprint.Mode == "" {
+		cfg.Blueprint.Mode = "bspline"
+	}
+	if cfg.Blueprint.Mode != "bspline" && cfg.Blueprint.Mode != "lut" {
+		return fmt.Errorf("blueprint.mode must be 'bspline' or 'lut', got %q", cfg.Blueprint.Mode)
+	}
+
 	if len(cfg.Network.Layers) < 2 {
 		return fmt.Errorf("network.layers must have at least 2 entries (input and output), got %d", len(cfg.Network.Layers))
 	}

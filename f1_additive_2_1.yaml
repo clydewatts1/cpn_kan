@@ -2,6 +2,7 @@ blueprint:
   name: f1_additive_2_1
   description: "KAN-CPN benchmark config for f1 additive (2->1)"
   version: "1.0"
+  mode: "bspline"
 
 network:
   layers: [2, 2, 1]

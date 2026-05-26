@@ -180,4 +180,16 @@ go run . --config f8_composite_2_1.yaml
 go run . --config f9_high_freq_2_1.yaml
 go run . --config f10_gaussian_ripple_2_1.yaml
 
+
+go run . --config f1_additive_lut_2_1.yaml
+go run . --config f2_multiply_lut_2_1.yaml
+go run . --config f3_quadratic_add_lut_2_1.yaml
+go run . --config f4_trig_add_lut_2_1.yaml
+go run . --config f5_trig_mult_lut_2_1.yaml
+go run . --config f6_rational_lut_2_1.yaml
+go run . --config f7_exp_log_lut_2_1.yaml
+go run . --config f8_composite_lut_2_1.yaml
+go run . --config f9_high_freq_lut_2_1.yaml
+go run . --config f10_gaussian_ripple_lut_2_1.yaml
+
 ```
