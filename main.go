@@ -774,15 +774,24 @@ func runTrainingCycle(
 ) error {
 	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
 
-	s1Ingress := make(chan RawData, 10)
-	s1Requests := make(chan RawTokenRequest, 10)
-	go P1_RawDataPlace(s1Ingress, s1Requests)
+	// Phase 4: P1 is now a generic *DataPlace[KanBatch] — a thin buffered channel
+	// wrapper. No goroutine is needed; backpressure is provided by the channel buffer.
+	// capacity=10 means T1 can stage up to 10 full batches (10 × batchSize rows)
+	// before the CSV reader is paused — tune this for your disk/CPU ratio.
+	p1Place := NewP1RawDataPlace(10)
 
-	err := T1_LoadCSVTransition(dataFilename, s1Ingress)
+	// Phase 3: T1 now flushes rows in micro-batches (batchSize=256) rather than
+	// one RawData send per row. Channel round-trips drop from totalRows to
+	// ceil(totalRows/256). T1 blocks on p1Place.Queue when the buffer is full.
+	// batchSize=256 is tunable — larger batches = fewer channel sends, higher
+	// per-token latency; smaller batches = faster first-token delivery.
+	const batchSize = 256
+	err := T1_LoadCSVTransition(dataFilename, batchSize, p1Place.Queue)
 	if err != nil {
 		return fmt.Errorf("T1 failed: %w", err)
 	}
-	close(s1Ingress)
+	// Close the queue so T2's range loop terminates after the last batch is drained.
+	close(p1Place.Queue)
 
 	s2Ingress := make(chan Envelope, 10)
 	s2Requests := make(chan TokenRequest, 10)
@@ -839,7 +848,10 @@ func runTrainingCycle(
 	wg.Add(2)
 	wg.Add(4)
 
-	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
+	// Phase 5: T2 now receives *DataPlace[KanBatch] instead of chan RawTokenRequest.
+	// It fans each batch out into individual concrete Envelopes for S2, preserving
+	// all downstream scalar backpropagation semantics unchanged.
+	go T2_StamperTransition(p1Place, s2Ingress, &wg)
 	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
 
 	if mode == "lut" {
@@ -912,7 +924,8 @@ func runTrainingCycle(
 
 	wg.Wait()
 
-	close(s1Requests)
+	// s1Requests no longer exists — P1 is now a *DataPlace[KanBatch] whose
+	// Queue channel was already closed after T1 finished loading. No close needed.
 	close(s2Requests)
 	close(s3_0_Requests)
 	close(s3_1_Requests)
