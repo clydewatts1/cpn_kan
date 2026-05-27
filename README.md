@@ -244,14 +244,12 @@ Below is the summary of the final training and testing Mean Squared Errors (MSE)
 | | | LUT | 0.101685 | 0.099206 |
 | **f7** | Exp Log: $y = e^{x_1} \cdot \ln(x_2 + 1)$ | B-Spline | 0.016821 | 0.023335 |
 | | | LUT | 0.069044 | 0.074285 |
-| **f8**[^1] | Compositional: $y = \sin(\pi(x_1 + x_2))$ | B-Spline | N/A | N/A |
-| | | LUT | N/A | N/A |
+| **f8** | Compositional: $y = \sin(\pi(x_1 + x_2))$ | B-Spline | 0.029035 | 0.054196 |
+| | | LUT | 0.088723 | 0.107576 |
 | **f9** | High Freq: $y = \sin(3\pi x_1) + \cos(3\pi x_2)$ | B-Spline | 0.073141 | 0.103048 |
 | | | LUT | 0.078706 | 0.074038 |
 | **f10** | Gaussian Ripple: $y = \sin(\pi \sqrt{x_1^2 + x_2^2})$ | B-Spline | 0.057152 | 0.071656 |
 | | | LUT | 0.059047 | 0.052146 |
-
-[^1]: **Note on f8 (Compositional):** The `f8` runs are listed as N/A due to a mismatch in configuration filenames in the historical test execution script (which targeted `f8_composite_2_1.yaml` instead of the correct `f8_compositional_2_1.yaml`). The command list above has been corrected to use the correct YAML filenames.
 
 ### Empirical Insights & Comparison
 
