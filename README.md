@@ -251,6 +251,8 @@ Below is the summary of the final training and testing Mean Squared Errors (MSE)
 | **f10** | Gaussian Ripple: $y = \sin(\pi \sqrt{x_1^2 + x_2^2})$ | B-Spline | 0.057152 | 0.071656 |
 | | | LUT | 0.059047 | 0.052146 |
 
+Note that these tests were done with the default settings for the KAN-CPN engine. For example, the number of training iterations, the learning rate, the batch size, etc. These settings can be changed to tune the performance of the engine.
+
 ### Empirical Insights & Comparison
 
 1. **Spline Representation Power:** B-Splines achieved significantly lower final Train and Test MSE across most smooth mathematical relations (e.g., $f1$, $f2$, $f3$, $f6$). The cubic polynomial basis functions provide a continuous representation space that can resolve smooth curvature with high precision.
