@@ -1,10 +1,17 @@
 package main
 
 
+// vaultEntry wraps the vault Envelope with a read count, allowing it to be
+// safely consumed by multiple downstream backprop edge transition workers before deletion.
+type vaultEntry struct {
+	token     Envelope
+	readCount int
+}
+
 // P_H_VaultPlace stores hidden-node activations so layer-2 backprop can recompute B_i(h).
 // We keep one vault per hidden node to preserve simple routing and clear debug logs.
-func P_H_VaultPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan TokenRequest) {
-	vault := make(map[uint64]Envelope)
+func P_H_VaultPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan TokenRequest, numConsumers int) {
+	vault := make(map[uint64]*vaultEntry)
 	pending := make(map[uint64][]TokenRequest)
 
 	// Educational Comment for Beginner Go Programmers:
@@ -36,18 +43,21 @@ func P_H_VaultPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan To
 
 				return
 			}
-			vault[token.TraceID] = token
+			vault[token.TraceID] = &vaultEntry{token: token, readCount: 0}
 
 			if waiting, exists := pending[token.TraceID]; exists {
 				for _, req := range waiting {
-					tok, tokExists := vault[token.TraceID]
+					entry, tokExists := vault[token.TraceID]
 					if !tokExists {
 						break
 					}
-					tokCopy := tok
+					tokCopy := entry.token
 					req.ReplyTo <- &tokCopy
 					if !req.PeekOnly {
-						delete(vault, token.TraceID)
+						entry.readCount++
+						if entry.readCount >= numConsumers {
+							delete(vault, token.TraceID)
+						}
 					}
 				}
 				delete(pending, token.TraceID)
@@ -62,16 +72,19 @@ func P_H_VaultPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan To
 
 				continue
 			}
-			token, exists := vault[req.TraceID]
+			entry, exists := vault[req.TraceID]
 			if !exists {
 				pending[req.TraceID] = append(pending[req.TraceID], req)
 				continue
 			}
 
-			tokenCopy := token
+			tokenCopy := entry.token
 			req.ReplyTo <- &tokenCopy
 			if !req.PeekOnly {
-				delete(vault, req.TraceID)
+				entry.readCount++
+				if entry.readCount >= numConsumers {
+					delete(vault, req.TraceID)
+				}
 			}
 		}
 	}

@@ -273,12 +273,13 @@ func TestWeightReadRequest_ReturnsSnapshot(t *testing.T) {
 	// the Actor Model's single-writer guarantee.
 
 	initialSW := NewSplineWeights(5, 3, 0.0, 1.0)
+	initialLut := NewLutWeights(5, 0.0, 1.0, 12)
 	reads := make(chan WeightReadRequest, 2)
 	updates := make(chan WeightUpdateRequest, 2)
 	extends := make(chan GridExtendRequest, 1)
 	reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, initialSW, reads, updates, extends, reduces)
+	go P_W_SplineWeightPlace(0, initialSW, initialLut, reads, updates, extends, reduces)
 
 	inbox := make(chan *SplineWeights, 1)
 	reads <- WeightReadRequest{ReplyTo: inbox}
@@ -333,12 +334,13 @@ func TestWeightUpdateRequest_UpdatesAndAcknowledges(t *testing.T) {
 	// using stale weights.
 
 	initialSW := NewSplineWeights(5, 3, 0.0, 1.0)
+	initialLut := NewLutWeights(5, 0.0, 1.0, 12)
 	reads := make(chan WeightReadRequest, 4)
 	updates := make(chan WeightUpdateRequest, 2)
 	extends := make(chan GridExtendRequest, 1)
 	reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, initialSW, reads, updates, extends, reduces)
+	go P_W_SplineWeightPlace(0, initialSW, initialLut, reads, updates, extends, reduces)
 
 	// Build a new weight vector — all weights set to 0.5 (a known distinctive value).
 	newWeights := make([]float64, len(initialSW.Weights))
@@ -403,6 +405,7 @@ func TestWeightUpdateRequest_TableDriven_MultipleUpdates(t *testing.T) {
 	}
 
 	initialSW := NewSplineWeights(5, 3, 0.0, 1.0)
+	initialLut := NewLutWeights(5, 0.0, 1.0, 12)
 	numWeights := len(initialSW.Weights)
 
 	for _, tc := range tests {
@@ -420,7 +423,7 @@ func TestWeightUpdateRequest_TableDriven_MultipleUpdates(t *testing.T) {
 	extends := make(chan GridExtendRequest, 1)
 	reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, initialSW, reads, updates, extends, reduces)
+	go P_W_SplineWeightPlace(0, initialSW, initialLut, reads, updates, extends, reduces)
 
 	for _, tc := range tests {
 		tc := tc
@@ -488,13 +491,14 @@ func TestWeightReadRequest_ConcurrentReads_NoDeadlock(t *testing.T) {
 	const numConcurrentReaders = 10
 
 	initialSW := NewSplineWeights(5, 3, 0.0, 1.0)
+	initialLut := NewLutWeights(5, 0.0, 1.0, 12)
 	// Buffer large enough that no reader blocks waiting to enqueue its request.
 	reads := make(chan WeightReadRequest, numConcurrentReaders)
 	updates := make(chan WeightUpdateRequest, 1)
 	extends := make(chan GridExtendRequest, 1)
 	reduces := make(chan GridReduceRequest, 1)
 
-	go P_W_SplineWeightPlace(0, initialSW, reads, updates, extends, reduces)
+	go P_W_SplineWeightPlace(0, initialSW, initialLut, reads, updates, extends, reduces)
 
 	var wg sync.WaitGroup
 	errors := make(chan string, numConcurrentReaders)

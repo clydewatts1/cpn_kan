@@ -8,12 +8,19 @@ type hiddenPair struct {
 	y      []float64
 }
 
+// hiddenReady wraps the assembled hidden token with a read count, allowing it
+// to be safely consumed by multiple downstream edge transition workers before deletion.
+type hiddenReady struct {
+	token     Envelope
+	readCount int
+}
+
 // P_H_HiddenPlace is a fan-in actor for one hidden node.
 // It waits for all feature contributions for a TraceID, sums them into h, and serves
-// the assembled token through the same two-phase request protocol used across the net.
-func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan TokenRequest, numInputs int) {
+// the assembled token to numConsumers downstream workers.
+func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan TokenRequest, numInputs int, numConsumers int) {
 	pending := make(map[uint64]*hiddenPair)
-	ready := make(map[uint64]Envelope)
+	ready := make(map[uint64]*hiddenReady)
 	pendingRequests := make(map[uint64][]TokenRequest)
 
 	// Educational Comment for Beginner Go Programmers:
@@ -67,11 +74,14 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 					sum += pair.values[i]
 				}
 
-				ready[traceID] = Envelope{
-					TraceID:        traceID,
-					FeatureIndices: []int{hiddenIndex},
-					X:              []float64{sum},
-					Y:              pair.y,
+				ready[traceID] = &hiddenReady{
+					token: Envelope{
+						TraceID:        traceID,
+						FeatureIndices: []int{hiddenIndex},
+						X:              []float64{sum},
+						Y:              pair.y,
+					},
+					readCount: 0,
 				}
 				delete(pending, traceID)
 				// Educational Comment for Beginner Go Programmers:
@@ -81,14 +91,17 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 
 				if waiting, exists := pendingRequests[traceID]; exists {
 					for _, req := range waiting {
-						tok, tokExists := ready[traceID]
+						entry, tokExists := ready[traceID]
 						if !tokExists {
 							break
 						}
-						tokCopy := tok
+						tokCopy := entry.token
 						req.ReplyTo <- &tokCopy
 						if !req.PeekOnly {
-							delete(ready, traceID)
+							entry.readCount++
+							if entry.readCount >= numConsumers {
+								delete(ready, traceID)
+							}
 						}
 					}
 					delete(pendingRequests, traceID)
@@ -104,16 +117,19 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 
 				continue
 			}
-			token, exists := ready[req.TraceID]
+			entry, exists := ready[req.TraceID]
 			if !exists {
 				pendingRequests[req.TraceID] = append(pendingRequests[req.TraceID], req)
 				continue
 			}
 
-			tokenCopy := token
+			tokenCopy := entry.token
 			req.ReplyTo <- &tokenCopy
 			if !req.PeekOnly {
-				delete(ready, req.TraceID)
+				entry.readCount++
+				if entry.readCount >= numConsumers {
+					delete(ready, req.TraceID)
+				}
 			}
 		}
 	}

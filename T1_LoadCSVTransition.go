@@ -1,105 +1,203 @@
 package main
 
+// T1_LoadCSVTransition.go — Batched CSV Ingestion Source
+//
+// This is the entry point of the Petri Net — the source that feeds raw data
+// into the engine. It has been refactored from scalar (one RawData per channel
+// send) to micro-batched (one KanBatch per channel send), reducing P1 channel
+// round-trips from N to N/batchSize.
+//
+// WHAT CHANGED vs the previous implementation:
+//   Before: one channel send per CSV row  → N sends for N rows
+//   After:  one channel send per batch    → ceil(N/batchSize) sends for N rows
+//
+// WHAT DID NOT CHANGE:
+//   The CSV parsing logic is identical.
+//   The error handling pattern is identical.
+//   The output channel is still write-only (chan<-) — T1 never reads from it.
+//
+// BEGINNER GO NOTE: The outPlace parameter type changed from
+//   chan<- RawData          (scalar, concrete)
+// to
+//   chan<- DataEnvelope[KanBatch]  (batched, generic)
+// The arrow (<-) after chan means this function can ONLY push into the channel,
+// never read from it. This enforces the directional arc of the Petri Net at
+// compile time.
+
 import (
-	"encoding/csv" // Go's built-in tool for reading comma-separated values
-	"fmt"          // For printing to the console
-	"io"           // Provides basic interfaces like EOF (End of File)
-	"os"           // Allows us to interact with the operating system (like opening files)
-	"strconv"      // Allows us to convert strings (text) into floats (numbers)
+	"encoding/csv" // Go's built-in CSV reader
+	"fmt"          // fmt.Errorf for error wrapping
+	"io"           // io.EOF for end-of-file detection
+	"os"           // os.Open for file access
+	"strconv"      // strconv.ParseFloat for string-to-float conversion
+	"time"         // time.After for the flush timer
 )
 
-// T1_LoadCSVTransition is our starting node.
-// It acts as the "Source" of our Petri Net.
-// Notice the output arc: `outPlace chan<- RawData`. 
-// The arrow points IN to the channel, meaning this function can ONLY push data out.
-func T1_LoadCSVTransition(filename string, outPlace chan<- RawData) error {
-	
-	// Educational Comment for Beginner Go Programmers:
-	// Use the logf helper function to gate file loading prints.
-	logf("[T1: CSV Source] Opening file: %s\n", filename)
+// T1_LoadCSVTransition reads a CSV file and emits KanBatch tokens.
+//
+// Parameters:
+//   filename       — path to the CSV file.
+//   batchSize      — maximum number of CSV rows per batch token.
+//   targetColIndex — index of the column containing the target (Y) value. If -1, defaults to the last column.
+//   outPlace       — write-only channel to send KanBatch tokens.
+//
+// Return value:
+//   error — non-nil if file reading or record parsing fails.
+//
+// Flush Rule (Time-Triggered Buffer):
+//   The batch is flushed to outPlace when EITHER condition is met first:
+//     A. The batch accumulates batchSize rows (capacity flush).
+//     B. A 5-millisecond timer fires (time-triggered flush).
+//   After every flush the buffer is reset and a new timer is armed.
+//   This prevents a partial final batch from being held indefinitely when
+//   the CSV has a row count that is not a multiple of batchSize.
+func T1_LoadCSVTransition(filename string, batchSize int, targetColIndex int, outPlace chan<- KanBatch) error {
 
+	logf("[T1: CSV Source] Opening file: %s (batchSize=%d, targetColIndex=%d)\n", filename, batchSize, targetColIndex)
 
-	// 1. Open the file
-	// os.Open returns a pointer to the file, and an error if it fails (e.g., file doesn't exist)
+	// ── Open the CSV file ────────────────────────────────────────────────────
+	// os.Open returns a file handle and an error. We must check the error before
+	// using the handle. If the file doesn't exist, we return immediately.
 	file, err := os.Open(filename)
 	if err != nil {
-		return fmt.Errorf("failed to open CSV file: %w", err)
+		return fmt.Errorf("T1_LoadCSVTransition: failed to open CSV file %q: %w", filename, err)
 	}
-	
-	// 2. The 'defer' keyword
-	// This is a magic Go keyword. It tells Go: "Right before this function finishes 
-	// and exits, no matter what happens, please close this file so we don't leak memory."
+	// defer schedules file.Close() to run when this function returns, no matter
+	// what path is taken (normal return, early return on error, panic).
+	// This prevents file descriptor leaks.
 	defer file.Close()
 
-	// 3. Create the CSV Reader
 	reader := csv.NewReader(file)
 
-	// Educational Comment for Beginner Go Programmers:
-	// We use `logln` here to ensure ingestion status logging is conditional.
-	logln("[T1: CSV Source] Beginning data ingestion...")
+	logln("[T1: CSV Source] Beginning batched data ingestion...")
+
+	// ── Batch buffer ─────────────────────────────────────────────────────────
+	// We pre-allocate the slices inside KanBatch to batchSize so that append() inside the
+	// loop does not need to grow/copy the slice on every iteration.
+	currentBatch := &KanBatch{
+		X:          make([][]float64, 0, batchSize),
+		Y:          make([]float64, 0, batchSize),
+		BatchCount: 0,
+	}
+
+	// ── Flush helper ─────────────────────────────────────────────────────────
+	// flushBatch packages the current buffer into a KanBatch and sends it
+	// to outPlace, then allocates a completely new KanBatch to prevent data races.
+	//
+	// IMMUTABILITY: We dereference and send currentBatch directly. Once sent
+	// we must NOT reuse those slice headers — we allocate fresh slices so the
+	// receiver owns the data exclusively.
+	//
+	// BEGINNER GO NOTE: currentBatch is a pointer to a KanBatch struct.
+	// When we send *currentBatch, the outer struct fields (including slice descriptors)
+	// are copied. However, the slices themselves point to the same underlying array memory.
+	// If we were to continue appending to or editing the same slices after sending,
+	// the downstream receiver reading them would experience a data race.
+	// Thus, we re-allocate a brand new KanBatch immediately after flushing.
+	flushBatch := func() {
+		if currentBatch.BatchCount == 0 {
+			return // nothing to flush — don't send empty batches
+		}
+
+		logf("[T1: CSV Source] Flushing batch of %d rows to output channel.\n", currentBatch.BatchCount)
+
+		// Send the KanBatch by value.
+		outPlace <- *currentBatch
+
+		// CRITICAL: Allocate a completely new KanBatch immediately after flushing.
+		// The old slices now belong to the receiver goroutine.
+		currentBatch = &KanBatch{
+			X:          make([][]float64, 0, batchSize),
+			Y:          make([]float64, 0, batchSize),
+			BatchCount: 0,
+		}
+	}
+
+	// ── Time-triggered flush timer ───────────────────────────────────────────
+	// time.After returns a channel that receives one value after the duration.
+	// We arm it before the loop and re-arm it after every flush.
+	//
+	// BEGINNER GO NOTE: time.After(d) is syntactic sugar for a channel-based
+	// timer. We use it inside a select so the loop can react to EITHER a new
+	// CSV row being ready OR the timer firing — whichever happens first.
+	flushTimer := time.After(5 * time.Millisecond)
 
 	rowCount := 0
 
-	// 4. The Infinite Loop (Line-by-Line processing)
-	// We use an infinite loop to read one line at a time. This is why Go is so fast and 
-	// efficient. Even if the CSV has a million rows, Go only holds one row in memory at a time!
+	// ── Main ingestion loop ───────────────────────────────────────────────────
 	for {
-		// Read one line from the CSV. It returns a slice of strings (text).
+		// Read one CSV row. reader.Read() is blocking and returns only when a
+		// full row is available in the underlying file buffer.
 		record, err := reader.Read()
-		
-		// Check if we hit the End Of File (EOF)
+
 		if err == io.EOF {
-			break // We are done! Break out of the infinite loop.
+			// End of file reached — flush whatever is in the buffer, then stop.
+			flushBatch()
+			break
 		}
-		
-		// If it's a different kind of error (like a corrupted line), return it
 		if err != nil {
-			return fmt.Errorf("error reading CSV line %d: %w", rowCount, err)
+			return fmt.Errorf("T1_LoadCSVTransition: error reading row %d: %w", rowCount+1, err)
 		}
-
-		// Skip empty lines just in case
 		if len(record) == 0 {
-			continue
+			continue // skip blank lines
 		}
 
-		// 5. Build our X and Y slices
-		var xVector []float64
-		var yVector []float64
+		// ── Determine Y Target Column ─────────────────────────────────────────
+		// If targetColIndex is -1, we default to the last column.
+		yCol := targetColIndex
+		if yCol == -1 {
+			yCol = len(record) - 1
+		}
+		if yCol < 0 || yCol >= len(record) {
+			return fmt.Errorf("T1_LoadCSVTransition: target column index %d out of bounds for row %d of length %d",
+				targetColIndex, rowCount+1, len(record))
+		}
 
-		// Loop through every column in this specific row
-		for colIndex, stringValue := range record {
-			
-			// Convert the text (e.g., "0.1") into a float64 math number
-			floatValue, err := strconv.ParseFloat(stringValue, 64)
-			if err != nil {
-				return fmt.Errorf("invalid number '%s' on row %d", stringValue, rowCount)
+		// ── Parse row into X and Y vectors ────────────────────────────────────
+		xVec := make([]float64, 0, len(record)-1)
+		var yVal float64
+
+		for colIdx, cell := range record {
+			f, parseErr := strconv.ParseFloat(cell, 64)
+			if parseErr != nil {
+				return fmt.Errorf("T1_LoadCSVTransition: invalid number %q at row %d col %d: %w",
+					cell, rowCount+1, colIdx+1, parseErr)
 			}
-
-			// 6. Dynamic Routing: Is this X data or Y data?
-			// If this is the VERY LAST column, it is our target (Y)
-			if colIndex == len(record)-1 {
-				yVector = append(yVector, floatValue)
+			if colIdx == yCol {
+				yVal = f
 			} else {
-				// Otherwise, it is an input feature (X)
-				xVector = append(xVector, floatValue)
+				xVec = append(xVec, f)
 			}
 		}
 
-		// 7. Construct the Token
-		rawToken := RawData{
-			X: xVector,
-			Y: yVector,
-		}
-
-		// 8. Push the Token into the Petri Net (Output Arc)
-		// This mathematically moves the token into the S0 Place.
-		outPlace <- rawToken
+		// ── Append to batch buffer ─────────────────────────────────────────────
+		currentBatch.X = append(currentBatch.X, xVec)
+		currentBatch.Y = append(currentBatch.Y, yVal)
+		currentBatch.BatchCount++
 		rowCount++
+
+		// ── Flush decision: capacity OR timer ─────────────────────────────────
+		// We use a non-blocking select (with a default clause) to check the timer
+		// without blocking the read loop. If neither condition triggers, we
+		// continue filling the buffer.
+		if currentBatch.BatchCount >= batchSize {
+			// Condition A: buffer is full — flush immediately.
+			flushBatch()
+			flushTimer = time.After(5 * time.Millisecond) // re-arm timer
+		} else {
+			// Condition B: check the timer without blocking.
+			select {
+			case <-flushTimer:
+				flushBatch()
+				flushTimer = time.After(5 * time.Millisecond) // re-arm timer
+			default:
+				// Timer hasn't fired yet — keep filling the buffer.
+			}
+		}
 	}
 
-	// Educational Comment for Beginner Go Programmers:
-	// logf avoids printing this summary print in non-verbose mode.
-	logf("[T1: CSV Source] Ingestion complete. Loaded %d rows.\n", rowCount)
+	logf("[T1: CSV Source] Ingestion complete. Loaded %d rows in batches of up to %d.\n",
+		rowCount, batchSize)
 
 	return nil
 }

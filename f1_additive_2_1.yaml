@@ -2,9 +2,13 @@ blueprint:
   name: f1_additive_2_1
   description: "KAN-CPN benchmark config for f1 additive (2->1)"
   version: "1.0"
+  mode: "bspline"
+
+  init_strategy: "identity"
+  init_seed: 42
 
 network:
-  layers: [2, 2, 1]
+  layers: [2, 1, 1]
 
 splines:
   grid_size: 5
@@ -20,6 +24,7 @@ training:
   max_cycles: 600
   min_cycles: 5
   convergence_eps: 0.01
+  batch_size: 20
   verbose: false
 
 data:

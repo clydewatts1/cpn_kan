@@ -3,6 +3,9 @@ blueprint:
   description: "KAN-CPN benchmark config for f4 trig add (2->1)"
   version: "1.0"
 
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
   layers: [2, 2, 1]
 
@@ -20,6 +23,7 @@ training:
   max_cycles: 100
   min_cycles: 5
   convergence_eps: 0.01
+  batch_size: 20
 
 data:
   train: data/data_f4_trig_add_2_1_train.csv

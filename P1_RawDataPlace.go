@@ -1,73 +1,42 @@
 package main
 
-// P1_RawDataPlace is the active Actor managing our raw, unstamped data.
-// It listens to:
-// 1. ingress: Where T1 (CSV Loader) blindly pushes new raw tokens.
-// 2. requests: Where downstream transitions ask for the next available token.
-func P1_RawDataPlace(ingress <-chan RawData, requests <-chan RawTokenRequest) {
-	
-	// Internal Memory: A private slice acting as a First-In-First-Out (FIFO) queue.
-	// Only this Goroutine can touch this slice.
-	var vault []RawData
+// P1_RawDataPlace.go — Batched Raw Data Place
+//
+// WHAT CHANGED vs the previous implementation:
+//   Before: P1_RawDataPlace was a goroutine actor with an internal vault ([]RawData)
+//           and a two-channel protocol (ingress chan RawData, requests chan RawTokenRequest).
+//           It served one RawData scalar token per RawTokenRequest.
+//
+//   After:  P1_RawDataPlace is now a *DataPlace[KanBatch] — a thin, generic,
+//           buffered channel wrapper. The vault logic is gone because we no longer
+//           need to hold back individual tokens waiting for request messages.
+//           T1 pushes whole batches into the channel buffer; T2 drains them.
+//           Backpressure is handled naturally by the channel buffer capacity.
+//
+// WHY remove the vault goroutine?
+//   The original vault existed to implement a pull-based protocol:
+//     T2 → (RawTokenRequest) → P1 → (*RawData) → T2
+//   This required two channel round-trips per row.
+//
+//   With batching, T1 pushes batches EAGERLY into a buffered channel.
+//   T2 pulls batches EAGERLY and fans them out. The synchronization is now
+//   entirely handled by the channel buffer — no extra goroutine, no request
+//   messages, no vault slice allocations.
+//
+// BEGINNER GO NOTE: NewDataPlace[KanBatch]("P1_RawData", capacity) calls the
+// generic constructor defined in engine_types.go. The Go compiler generates a
+// concrete DataPlace that uses KanBatch everywhere T appears. The result is
+// functionally equivalent to writing the struct by hand for KanBatch, but
+// without the code duplication.
 
-	// Educational Comment for Beginner Go Programmers:
-	// We use the package-level helper `logln` (defined in logging.go) instead of the standard `fmt.Println`.
-	// Since both logging.go and this file are part of `package main`, the function `logln` is directly
-	// accessible here. This helper checks if the global `verbose` setting is true before outputting
-	// messages, allowing us to silence component-level logging and reduce console output noise.
-	logln("[S1: Raw Data Place] Booted up and ready to hold raw vectors.")
-
-	for {
-		select {
-		
-		// EVENT A: The CSV Reader (T1) pushes a new raw vector into S1
-		case newToken, ok := <-ingress:
-			if !ok {
-				// The CSV reader finished and closed the channel.
-				// We don't shut down S1 immediately, because there might still be 
-				// data in the vault waiting to be requested!
-				ingress = nil // Setting it to nil stops this 'case' from firing again
-				
-				// Educational Comment for Beginner Go Programmers:
-				// We call `logln` to log channel closure only if verbose mode is enabled.
-				logln("[S1: Raw Data Place] Ingress closed. No more new data coming.")
-				continue
-			}
-			
-			// Store the new token at the end of our vault
-			vault = append(vault, newToken)
-			
-			// Educational Comment for Beginner Go Programmers:
-			// We use `logf` (formatted print helper) here instead of `fmt.Printf`.
-			logf("[S1: Raw Data Place] Stored new raw vector. Vault size: %d\n", len(vault))
-
-		// EVENT B: A downstream Transition is asking for data
-		case req := <-requests:
-			if len(vault) == 0 {
-				// The vault is empty. 
-				// We check if the ingress channel is also dead. If so, S1 is totally finished.
-				if ingress == nil {
-					// Educational Comment for Beginner Go Programmers:
-					// Logging place shutdown conditionally with `logln` to avoid flooding the log.
-					logln("[S1: Raw Data Place] Vault empty and ingress closed. Shutting down.")
-					req.ReplyTo <- nil
-					return // Kills the Goroutine
-				}
-				
-				// Otherwise, we just tell the Transition "Not right now" (nil)
-				req.ReplyTo <- nil
-				continue
-			}
-
-			// We have data! 
-			// 1. Grab the oldest token (index 0)
-			oldestToken := vault[0]
-			
-			// 2. Remove it from the vault by slicing from index 1 to the end
-			vault = vault[1:]
-			
-			// 3. Send it to the Transition
-			req.ReplyTo <- &oldestToken
-		}
-	}
+// NewP1RawDataPlace constructs the P1 ingestion buffer.
+//
+// capacity controls how many KanBatch tokens P1 can hold before T1 blocks.
+// With batchSize=256, a capacity of 10 means P1 can buffer up to 2560 rows
+// before the CSV reader is paused — a useful guard against a fast disk and a
+// slow network of edge workers.
+func NewP1RawDataPlace(capacity int) *DataPlace[KanBatch] {
+	place := NewDataPlace[KanBatch]("P1_RawData", capacity)
+	logf("[P1: Raw Data Place] Booted. Channel buffer capacity: %d batches.\n", capacity)
+	return place
 }

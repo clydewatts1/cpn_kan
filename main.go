@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,13 +36,24 @@ func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
 	fmt.Printf("║  Config file : %s\n", configPath)
 	fmt.Println("╠══════════════════════════════════════════════════════════════╣")
 	fmt.Printf("║  Architecture: %v\n", cfg.Network.Layers)
-	fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
-		cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
-	fmt.Printf("║  Adaptation  : minGridSize=%d  lrScale=%.2f  reduceThreshold=%.2f\n",
-		cfg.Splines.MinGridSize, cfg.Splines.LRScaleOnExtend, cfg.Splines.ReduceThreshold)
-	fmt.Printf("║  Cooldown    : gridCooldownCycles=%d\n", cfg.Splines.GridCooldown)
+	if cfg.Blueprint.Mode != "lut" {
+		fmt.Printf("║  Splines     : gridSize=%d  order=%d  maxGridSize=%d\n",
+			cfg.Splines.GridSize, cfg.Splines.Order, cfg.Splines.MaxGridSize)
+		fmt.Printf("║  Adaptation  : minGridSize=%d  lrScale=%.2f  reduceThreshold=%.2f\n",
+			cfg.Splines.MinGridSize, cfg.Splines.LRScaleOnExtend, cfg.Splines.ReduceThreshold)
+		fmt.Printf("║  Cooldown    : gridCooldownCycles=%d\n", cfg.Splines.GridCooldown)
+	}
 	fmt.Printf("║  Training    : lr=%.4f  maxCycles=%d  minCycles=%d\n",
 		cfg.Training.LearningRate, cfg.Training.MaxCycles, cfg.Training.MinCycles)
+	// Display the weight initialisation strategy. If a non-zero seed is set, show it so
+	// the user knows this run is reproducible. 0 means "seeded from the clock" (random).
+	if cfg.Blueprint.InitSeed != 0 {
+		fmt.Printf("║  Init        : strategy=%s  seed=%d\n",
+			cfg.Blueprint.InitStrategy, cfg.Blueprint.InitSeed)
+	} else {
+		fmt.Printf("║  Init        : strategy=%s  seed=<random>\n",
+			cfg.Blueprint.InitStrategy)
+	}
 	fmt.Printf("║  Data        : %s / %s\n", cfg.Data.Train, cfg.Data.Test)
 	fmt.Printf("║  Output      : %s\n", outputPattern)
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
@@ -54,16 +66,31 @@ func isOverridden(cfg *Config, edgeID string) bool {
 	return ok
 }
 
-func printResolvedEdgeConfigs(cfg *Config, edges [6]ResolvedEdgeConfig) {
-	fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR")
-	fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------")
-	for _, e := range edges {
-		marker := ""
-		if isOverridden(cfg, e.EdgeID) {
-			marker = " *"
+func printResolvedEdgeConfigs(cfg *Config, edges []ResolvedEdgeConfig) {
+	if cfg.Blueprint.Mode == "lut" {
+		// In LUT mode, GridSize and Order are B-spline concepts that don't apply.
+		// The meaningful capacity parameter is LutBins — the number of discrete memory slots.
+		fmt.Println("[Edge Config]  EdgeID   LutBins  LR        InitStrategy")
+		fmt.Println("[Edge Config]  ------   -------  ----------  -------------")
+		for _, e := range edges {
+			marker := ""
+			if isOverridden(cfg, e.EdgeID) {
+				marker = " *"
+			}
+			fmt.Printf("[Edge Config]  %-6s   %-7d  %.6f  %-13s%s\n",
+				e.EdgeID, e.LutBins, e.LearningRate, e.InitStrategy, marker)
 		}
-		fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f%s\n",
-			e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, marker)
+	} else {
+		fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR        InitStrategy")
+		fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------  -------------")
+		for _, e := range edges {
+			marker := ""
+			if isOverridden(cfg, e.EdgeID) {
+				marker = " *"
+			}
+			fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f  %-13s%s\n",
+				e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, e.InitStrategy, marker)
+		}
 	}
 	fmt.Println("[Edge Config]  * = overridden from default")
 }
@@ -71,11 +98,12 @@ func printResolvedEdgeConfigs(cfg *Config, edges [6]ResolvedEdgeConfig) {
 // extendAllWeights applies per-edge grid extension respecting each edge's
 // own MaxGridSize. Edges already at max are skipped.
 func extendAllWeights(
-	edges [6]ResolvedEdgeConfig,
+	edges []ResolvedEdgeConfig,
 	lrScale float64,
-	extends [6]chan GridExtendRequest,
-) (updated [6]ResolvedEdgeConfig, anyExtended bool) {
-	updated = edges
+	extends []chan GridExtendRequest,
+) (updated []ResolvedEdgeConfig, anyExtended bool) {
+	updated = make([]ResolvedEdgeConfig, len(edges))
+	copy(updated, edges)
 	replyTo := make(chan SplineWeights, 1)
 
 	for i, ext := range extends {
@@ -115,11 +143,12 @@ func extendAllWeights(
 // reduceAllWeights applies per-edge grid reduction respecting each edge's
 // own MinGridSize. Edges already at min are skipped.
 func reduceAllWeights(
-	edges [6]ResolvedEdgeConfig,
+	edges []ResolvedEdgeConfig,
 	lrScaleOnExtend float64,
-	reduces [6]chan GridReduceRequest,
-) (updated [6]ResolvedEdgeConfig, anyReduced bool) {
-	updated = edges
+	reduces []chan GridReduceRequest,
+) (updated []ResolvedEdgeConfig, anyReduced bool) {
+	updated = make([]ResolvedEdgeConfig, len(edges))
+	copy(updated, edges)
 	replyTo := make(chan SplineWeights, 1)
 	for i, red := range reduces {
 		newSize := updated[i].GridSize / 2
@@ -156,7 +185,7 @@ func reduceAllWeights(
 	return updated, anyReduced
 }
 
-func anyEdgeCanExtend(edges [6]ResolvedEdgeConfig) bool {
+func anyEdgeCanExtend(edges []ResolvedEdgeConfig) bool {
 	for _, e := range edges {
 		if e.GridSize < e.MaxGridSize {
 			return true
@@ -165,7 +194,7 @@ func anyEdgeCanExtend(edges [6]ResolvedEdgeConfig) bool {
 	return false
 }
 
-func anyEdgeCanReduce(edges [6]ResolvedEdgeConfig) bool {
+func anyEdgeCanReduce(edges []ResolvedEdgeConfig) bool {
 	for _, e := range edges {
 		if e.GridSize > e.MinGridSize {
 			return true
@@ -206,13 +235,24 @@ func main() {
 	outputPrefix := resolvePrefix(cfg)
 	printStartupBanner(cfg, *configFlag, outputPrefix)
 
-	e00 := ResolveEdge(cfg, "L1_00")
-	e01 := ResolveEdge(cfg, "L1_01")
-	e10 := ResolveEdge(cfg, "L1_10")
-	e11 := ResolveEdge(cfg, "L1_11")
-	e20 := ResolveEdge(cfg, "L2_00")
-	e21 := ResolveEdge(cfg, "L2_10")
-	edgeStates := [6]ResolvedEdgeConfig{e00, e01, e10, e11, e20, e21}
+	// Educational Comment for Beginner Go Programmers:
+	// Instead of hardcoding L1 and L2 edge configuration resolves, we dynamically query and resolve
+	// all edges connecting layers L and L+1 programmatically. We store the resolved configurations
+	// in a slice (`edgeStates`) and a map (`edgeMap`) for downstream lookup.
+	var edgeStates []ResolvedEdgeConfig
+	edgeMap := make(map[string]ResolvedEdgeConfig)
+	for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+		inDim := cfg.Network.Layers[l]
+		outDim := cfg.Network.Layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				edgeConf := ResolveEdge(cfg, edgeID)
+				edgeStates = append(edgeStates, edgeConf)
+				edgeMap[edgeID] = edgeConf
+			}
+		}
+	}
 	printResolvedEdgeConfigs(cfg, edgeStates)
 
 	// Preserve representative values for logging/output compatibility.
@@ -258,30 +298,121 @@ func main() {
 
 	fmt.Printf("Dataset: %s (%d rows)\n", dataFilename, totalRows)
 
-	// Layer-1 receives raw x features in [0,1]. Layer-2 receives hidden activations
-	// that can be substantially larger, so we estimate a data-driven domain.
-	h0Min, h0Max, h1Min, h1Max := estimateHiddenRange(rows)
-	marginFraction := 0.10
-	expand := func(minV, maxV float64) (float64, float64) {
-		span := maxV - minV
-		if span <= 0 {
-			span = 1.0
-		}
-		margin := marginFraction * span
-		return minV - margin, maxV + margin
-	}
-	h0DomainMin, h0DomainMax := expand(h0Min, h0Max)
-	h1DomainMin, h1DomainMax := expand(h1Min, h1Max)
+	// Educational Comment for Beginner Go Programmers:
+	// On network boot, we recursively estimate the feature activation domains for all node layers.
+	// This replaces hardcoded domain bounds and allows proper B-spline support on arbitrary shapes.
+	domains := estimateNodeDomains(rows, cfg.Network.Layers)
 
-	initialW00 := NewSplineWeights(edgeStates[0].GridSize, edgeStates[0].Order, 0.0, 1.0)
-	initialW01 := NewSplineWeights(edgeStates[1].GridSize, edgeStates[1].Order, 0.0, 1.0)
-	initialW10 := NewSplineWeights(edgeStates[2].GridSize, edgeStates[2].Order, 0.0, 1.0)
-	initialW11 := NewSplineWeights(edgeStates[3].GridSize, edgeStates[3].Order, 0.0, 1.0)
-	initialW20 := NewSplineWeights(edgeStates[4].GridSize, edgeStates[4].Order, h0DomainMin, h0DomainMax)
-	initialW21 := NewSplineWeights(edgeStates[5].GridSize, edgeStates[5].Order, h1DomainMin, h1DomainMax)
+	// Educational Comment for Beginner Go Programmers:
+	// We create a seeded random number generator (*rand.Rand) to drive the weight initialisation.
+	// Using a shared generator (rather than calling rand.Float64() which uses a global, goroutine-
+	// unsafe generator) makes the init sequence reproducible when a fixed seed is set.
+	//
+	// If the user sets init_seed to 0 (the default), we seed from the current nanosecond clock,
+	// producing a different (non-deterministic) sequence every run.
+	initSeed := cfg.Blueprint.InitSeed
+	if initSeed == 0 {
+		initSeed = time.Now().UnixNano()
+	}
+	initRng := rand.New(rand.NewSource(initSeed))
+
+	initialW := make(map[string]*SplineWeights)
+	initialLut := make(map[string]*LutWeights)
+
+	buildLut := func(edge ResolvedEdgeConfig, minX, maxX float64) *LutWeights {
+		bins := edge.LutBins
+		if bins == 0 {
+			bins = 256
+		}
+		if edge.LutMinX != nil {
+			minX = *edge.LutMinX
+		}
+		if edge.LutMaxX != nil {
+			maxX = *edge.LutMaxX
+		}
+		// Route through the strategy-aware factory. The same shared RNG (initRng) is used
+		// for every edge, so the sequence is fully reproducible for a given seed.
+		return NewLutWeightsWithStrategy(bins, minX, maxX, 12, edge.InitStrategy, initRng)
+	}
+
+	for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+		inDim := cfg.Network.Layers[l]
+		outDim := cfg.Network.Layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				edgeConf := edgeMap[edgeID]
+				minX := domains[l][i].Min
+				maxX := domains[l][i].Max
+				
+				// Apply a 10% domain padding/safety margin
+				span := maxX - minX
+				if span <= 0 {
+					span = 1.0
+				}
+				margin := 0.10 * span
+				minX = minX - margin
+				maxX = maxX + margin
+
+				// Educational Comment for Beginner Go Programmers:
+				// NewSplineWeightsWithStrategy returns a struct value (SplineWeights).
+				// We assign its address (&sw) to initialW[edgeID] because our map stores pointers (*SplineWeights)
+				// to avoid copying struct fields when passing them around.
+				// Go's compiler automatically does "escape analysis" here, promoting sw to the heap
+				// so its pointer remains valid even after the loop iteration finishes.
+				sw := NewSplineWeightsWithStrategy(edgeConf.GridSize, edgeConf.Order, minX, maxX, edgeConf.InitStrategy, initRng)
+				initialW[edgeID] = &sw
+				initialLut[edgeID] = buildLut(edgeConf, minX, maxX)
+			}
+		}
+	}
+
+	// Strategy 3: Orthogonal Init (Global Pass)
+	// If the blueprint requested orthogonal initialisation, we perform a second pass
+	// over the initialised weights to apply Gram-Schmidt orthogonalisation across
+	// sibling edges (edges feeding into the same output node j).
+	if cfg.Blueprint.InitStrategy == "orthogonal" {
+		if cfg.Blueprint.Mode == "lut" {
+			logf("[Warning] Orthogonal initialisation requested, but mode is 'lut'. Gram-Schmidt is lossy on int32 quantised vectors. Falling back to identity.\n")
+		} else {
+			for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+				inDim := cfg.Network.Layers[l]
+				outDim := cfg.Network.Layers[l+1]
+				for j := 0; j < outDim; j++ {
+					// Collect sibling edges
+					var siblings []*SplineWeights
+					for i := 0; i < inDim; i++ {
+						edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+						siblings = append(siblings, initialW[edgeID])
+					}
+					
+					if len(siblings) > 1 {
+						// Extract weight vectors
+						var vecs [][]float64
+						for _, sw := range siblings {
+							vecs = append(vecs, sw.Weights)
+						}
+						
+						// Orthogonalise
+						orthoVecs := GramSchmidtOrthogonalize(vecs)
+						
+						// Write back
+						for i, sw := range siblings {
+							copy(sw.Weights, orthoVecs[i])
+						}
+					}
+				}
+			}
+			logf("[Init] Applied Gram-Schmidt orthogonalisation to sibling edges.\n")
+		}
+	}
 
 	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
-	trainMSEHistory[0] = computeMSE(rows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
+	if cfg.Blueprint.Mode == "lut" {
+		trainMSEHistory[0] = computeMSELut(rows, cfg.Network.Layers, initialLut)
+	} else {
+		trainMSEHistory[0] = computeMSE(rows, cfg.Network.Layers, initialW)
+	}
 
 	// Track which grid size was active at each cycle for clear logging.
 	gridSizeHistory := make([]int, cfg.Training.MaxCycles+1)
@@ -292,7 +423,11 @@ func main() {
 	var testMSEHistory []float64
 	if testRows != nil {
 		testMSEHistory = make([]float64, cfg.Training.MaxCycles+1)
-		testMSEHistory[0] = computeMSE(testRows, &initialW00, &initialW01, &initialW10, &initialW11, &initialW20, &initialW21)
+		if cfg.Blueprint.Mode == "lut" {
+			testMSEHistory[0] = computeMSELut(testRows, cfg.Network.Layers, initialLut)
+		} else {
+			testMSEHistory[0] = computeMSE(testRows, cfg.Network.Layers, initialW)
+		}
 	}
 
 	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
@@ -302,39 +437,44 @@ func main() {
 		fmt.Printf("[Cycle 0 | grid=%d] Initial MSE: %.6f (baseline)\n", currentGridSize, trainMSEHistory[0])
 	}
 
-	// Six persistent weight places, one per edge:
-	// w00 (x0->h0), w01 (x0->h1), w10 (x1->h0), w11 (x1->h1), w20 (h0->out), w21 (h1->out)
-	pw00Reads := make(chan WeightReadRequest, 20)
-	pw00Updates := make(chan WeightUpdateRequest, 20)
-	pw00Extends := make(chan GridExtendRequest, 1)
-	pw00Reduces := make(chan GridReduceRequest, 1)
-	pw01Reads := make(chan WeightReadRequest, 20)
-	pw01Updates := make(chan WeightUpdateRequest, 20)
-	pw01Extends := make(chan GridExtendRequest, 1)
-	pw01Reduces := make(chan GridReduceRequest, 1)
-	pw10Reads := make(chan WeightReadRequest, 20)
-	pw10Updates := make(chan WeightUpdateRequest, 20)
-	pw10Extends := make(chan GridExtendRequest, 1)
-	pw10Reduces := make(chan GridReduceRequest, 1)
-	pw11Reads := make(chan WeightReadRequest, 20)
-	pw11Updates := make(chan WeightUpdateRequest, 20)
-	pw11Extends := make(chan GridExtendRequest, 1)
-	pw11Reduces := make(chan GridReduceRequest, 1)
-	pw20Reads := make(chan WeightReadRequest, 20)
-	pw20Updates := make(chan WeightUpdateRequest, 20)
-	pw20Extends := make(chan GridExtendRequest, 1)
-	pw20Reduces := make(chan GridReduceRequest, 1)
-	pw21Reads := make(chan WeightReadRequest, 20)
-	pw21Updates := make(chan WeightUpdateRequest, 20)
-	pw21Extends := make(chan GridExtendRequest, 1)
-	pw21Reduces := make(chan GridReduceRequest, 1)
+	// Educational Comment for Beginner Go Programmers:
+	// We instantiate weight places and their read/update channels dynamically using maps keyed by edgeID.
+	// Go maps are hash-table structures providing average O(1) read and write time complexities,
+	// allowing clean, loop-based wiring inside our runtime cycles.
+	pwReads := make(map[string]chan WeightReadRequest)
+	pwUpdates := make(map[string]chan WeightUpdateRequest)
+	pwExtends := make(map[string]chan GridExtendRequest)
+	pwReduces := make(map[string]chan GridReduceRequest)
 
-	go P_W_SplineWeightPlace(0, initialW00, pw00Reads, pw00Updates, pw00Extends, pw00Reduces)
-	go P_W_SplineWeightPlace(1, initialW01, pw01Reads, pw01Updates, pw01Extends, pw01Reduces)
-	go P_W_SplineWeightPlace(2, initialW10, pw10Reads, pw10Updates, pw10Extends, pw10Reduces)
-	go P_W_SplineWeightPlace(3, initialW11, pw11Reads, pw11Updates, pw11Extends, pw11Reduces)
-	go P_W_SplineWeightPlace(4, initialW20, pw20Reads, pw20Updates, pw20Extends, pw20Reduces)
-	go P_W_SplineWeightPlace(5, initialW21, pw21Reads, pw21Updates, pw21Extends, pw21Reduces)
+	var extendChans []chan GridExtendRequest
+	var reduceChans []chan GridReduceRequest
+
+	edgeIdx := 0
+	for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+		inDim := cfg.Network.Layers[l]
+		outDim := cfg.Network.Layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				
+				reads := make(chan WeightReadRequest, 20)
+				updates := make(chan WeightUpdateRequest, 20)
+				extends := make(chan GridExtendRequest, 1)
+				reduces := make(chan GridReduceRequest, 1)
+
+				pwReads[edgeID] = reads
+				pwUpdates[edgeID] = updates
+				pwExtends[edgeID] = extends
+				pwReduces[edgeID] = reduces
+
+				extendChans = append(extendChans, extends)
+				reduceChans = append(reduceChans, reduces)
+
+				go P_W_SplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, extends, reduces)
+				edgeIdx++
+			}
+		}
+	}
 
 	actualCycles := 0
 	converged := false
@@ -354,41 +494,51 @@ func main() {
 		err := runTrainingCycle(
 			cycle,
 			cfg.Training.MaxCycles,
+			cfg.Training.BatchSize, // Educational Comment: Dynamically pass the batch size from the blueprint configuration.
+			cfg.Data.TargetColIndex, // Pass targetColIndex to the training cycle.
+			cfg.Network.Layers,
 			edgeStates,
 			dataFilename,
 			totalRows,
-			pw00Reads,
-			pw00Updates,
-			pw01Reads,
-			pw01Updates,
-			pw10Reads,
-			pw10Updates,
-			pw11Reads,
-			pw11Updates,
-			pw20Reads,
-			pw20Updates,
-			pw21Reads,
-			pw21Updates,
+			pwReads,
+			pwUpdates,
+			cfg.Blueprint.Mode,
 		)
 		if err != nil {
 			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
 			return
 		}
 
-		cycleW00 := readWeightSnapshot(pw00Reads)
-		cycleW01 := readWeightSnapshot(pw01Reads)
-		cycleW10 := readWeightSnapshot(pw10Reads)
-		cycleW11 := readWeightSnapshot(pw11Reads)
-		cycleW20 := readWeightSnapshot(pw20Reads)
-		cycleW21 := readWeightSnapshot(pw21Reads)
+		// After each cycle, snapshot the learned weights and evaluate MSE.
+		// In "lut" mode we read the LUT bins; in "bspline" mode we read the B-spline knots.
+		var cycleLuts map[string]*LutWeights
+		var cycleSplines map[string]*SplineWeights
+		var trainMSE float64
+		if cfg.Blueprint.Mode == "lut" {
+			cycleLuts = make(map[string]*LutWeights)
+			for edgeID, ch := range pwReads {
+				cycleLuts[edgeID] = readLutSnapshot(ch)
+			}
+			trainMSE = computeMSELut(rows, cfg.Network.Layers, cycleLuts)
+		} else {
+			cycleSplines = make(map[string]*SplineWeights)
+			for edgeID, ch := range pwReads {
+				cycleSplines[edgeID] = readWeightSnapshot(ch)
+			}
+			trainMSE = computeMSE(rows, cfg.Network.Layers, cycleSplines)
+		}
 
-		trainMSE := computeMSE(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
 		trainMSEHistory[cycle] = trainMSE
 		gridSizeHistory[cycle] = currentGridSize
 
+
 		var testMSE float64
 		if testRows != nil {
-			testMSE = computeMSE(testRows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
+			if cfg.Blueprint.Mode == "lut" {
+				testMSE = computeMSELut(testRows, cfg.Network.Layers, cycleLuts)
+			} else {
+				testMSE = computeMSE(testRows, cfg.Network.Layers, cycleSplines)
+			}
 			testMSEHistory[cycle] = testMSE
 
 			// If testing data is available and training loss is positive, calculate the generalization gap.
@@ -423,8 +573,13 @@ func main() {
 		}
 
 		if testRows != nil {
-			fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+			if cfg.Blueprint.Mode == "lut" {
+				fmt.Printf("[Cycle %d/%d | bins=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, testMSE, arrow, math.Abs(reduction))
+			} else {
+				fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+			}
 
 			if trainMSE > 0 && anyEdgeCanReduce(edgeStates) {
 				// Compute the average generalization gap over the rolling history window.
@@ -441,11 +596,9 @@ func main() {
 				}
 
 				if avgGap > cfg.Splines.ReduceThreshold && canGridAdapt {
-					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
-					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
-						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
-						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
-						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
+					if cfg.Blueprint.Mode != "lut" {
+						printHiddenDomainDiagnostics(rows, cfg.Network.Layers, cycleSplines, cycle)
+					}
 
 					// Print the current gap alongside the rolling average to make it clear that the trigger is gated.
 					fmt.Printf("[Overfitting at cycle %d] rolling avgGap=%.2f%% (current genGap=%.2f%%) > threshold=%.2f%%. Reducing grid...\n",
@@ -454,7 +607,7 @@ func main() {
 					edgeStates, reduced := reduceAllWeights(
 						edgeStates,
 						cfg.Splines.LRScaleOnExtend,
-						[6]chan GridReduceRequest{pw00Reduces, pw01Reduces, pw10Reduces, pw11Reduces, pw20Reduces, pw21Reduces},
+						reduceChans,
 					)
 					if !reduced {
 						continue
@@ -471,8 +624,13 @@ func main() {
 				}
 			}
 		} else {
-			fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-				cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+			if cfg.Blueprint.Mode == "lut" {
+				fmt.Printf("[Cycle %d/%d | bins=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, arrow, math.Abs(reduction))
+			} else {
+				fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+			}
 		}
 
 		if cycle >= cfg.Training.MinCycles && prevMSE > 0 {
@@ -481,17 +639,20 @@ func main() {
 				// Three-way branch: grid extend, continue training, or final convergence
 				if anyEdgeCanExtend(edgeStates) && canGridAdapt {
 					// Grid extension: extend to finer resolution and continue training
-					diag := collectHiddenDomainDiagnostics(rows, cycleW00, cycleW01, cycleW10, cycleW11, cycleW20, cycleW21)
-					fmt.Printf("[Hidden Domain Check @ cycle %d] h0=[%.6f, %.6f], h1=[%.6f, %.6f], layer2_0=[%.6f, %.6f] out=%.2f%%, layer2_1=[%.6f, %.6f] out=%.2f%%\n",
-						cycle, diag.h0Min, diag.h0Max, diag.h1Min, diag.h1Max,
-						diag.h0DomainLo, diag.h0DomainHi, diag.h0OutPct,
-						diag.h1DomainLo, diag.h1DomainHi, diag.h1OutPct)
-					fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
-						cycle, currentGridSize)
+					if cfg.Blueprint.Mode != "lut" {
+						printHiddenDomainDiagnostics(rows, cfg.Network.Layers, cycleSplines, cycle)
+					}
+					if cfg.Blueprint.Mode == "lut" {
+						fmt.Printf("[Converged at cycle %d on bins=%d] Extending bins...\n",
+							cycle, edgeStates[0].LutBins)
+					} else {
+						fmt.Printf("[Converged at cycle %d on gridSize=%d] Extending grid...\n",
+							cycle, currentGridSize)
+					}
 					edgeStates, extended := extendAllWeights(
 						edgeStates,
 						cfg.Splines.LRScaleOnExtend,
-						[6]chan GridExtendRequest{pw00Extends, pw01Extends, pw10Extends, pw11Extends, pw20Extends, pw21Extends},
+						extendChans,
 					)
 					if !extended {
 						continue
@@ -509,8 +670,13 @@ func main() {
 					continue
 				}
 				// Final convergence: grid is at maximum resolution
-				fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
-					cycle, currentGridSize)
+				if cfg.Blueprint.Mode == "lut" {
+					fmt.Printf("\n[Converged at cycle %d] bins=%d (maximum). Training complete.\n",
+						cycle, edgeStates[0].LutBins)
+				} else {
+					fmt.Printf("\n[Converged at cycle %d] gridSize=%d (maximum). Training complete.\n",
+						cycle, currentGridSize)
+				}
 				converged = true
 				break
 			}
@@ -531,15 +697,28 @@ func main() {
 
 	fmt.Println("\n--- Final MSE History ---")
 	if testRows != nil {
-		fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
-		for cycle := 1; cycle <= actualCycles; cycle++ {
-			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
-				continue
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", trainMSEHistory[0], testMSEHistory[0], edgeStates[0].LutBins)
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], edgeStates[0].LutBins)
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, bins=%d)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, edgeStates[0].LutBins)
 			}
-			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
-				cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+		} else {
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+			}
 		}
 
 		gap := 0.0
@@ -548,26 +727,48 @@ func main() {
 		}
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
 		fmt.Printf("Final test  MSE: %.6f\n", finalTest)
-		fmt.Printf("Final gridSize: %d\n", finalGrid)
+		if cfg.Blueprint.Mode == "lut" {
+			// In LUT mode, report the bin count — the actual capacity parameter.
+			// GridSize is a B-spline concept and is not meaningful here.
+			fmt.Printf("Final lut_bins: %d\n", edgeStates[0].LutBins)
+		} else {
+			fmt.Printf("Final gridSize: %d\n", finalGrid)
+		}
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
-		fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
-		for cycle := 1; cycle <= actualCycles; cycle++ {
-			if trainMSEHistory[cycle-1] == 0 {
-				fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
-				continue
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Cycle 0 (initial):   %.6f  (bins=%d)\n", trainMSEHistory[0], edgeStates[0].LutBins)
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], edgeStates[0].LutBins)
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, bins=%d)\n", cycle, trainMSEHistory[cycle], reduction, edgeStates[0].LutBins)
 			}
-			reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-			fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+		} else {
+			fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
+			for cycle := 1; cycle <= actualCycles; cycle++ {
+				if trainMSEHistory[cycle-1] == 0 {
+					fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
+					continue
+				}
+				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+			}
 		}
 
 		fmt.Printf("\nFinal train MSE: %.6f\n", finalTrain)
-		fmt.Printf("Final gridSize: %d\n", finalGrid)
+		if cfg.Blueprint.Mode == "lut" {
+			fmt.Printf("Final lut_bins: %d\n", edgeStates[0].LutBins)
+		} else {
+			fmt.Printf("Final gridSize: %d\n", finalGrid)
+		}
 	}
 
 	// Pass weight read channels to writeResultsOutputs.
 	// Fresh weights will be read from P_W goroutines at export time,
-	// ensuring we capture the current state after final grid extension.
+	// ensuring we capture the current state after final grid extension
 	writeResultsOutputs(
 		cfg,
 		outputPrefix,
@@ -586,204 +787,481 @@ func main() {
 		gridEventHistory,
 		testRows != nil,
 		currentLearningRate,
-		pw00Reads,
-		pw01Reads,
-		pw10Reads,
-		pw11Reads,
-		pw20Reads,
-		pw21Reads,
+		pwReads,
 	)
 
-	close(pw00Reads)
-	close(pw00Updates)
-	close(pw00Extends)
-	close(pw00Reduces)
-	close(pw01Reads)
-	close(pw01Updates)
-	close(pw01Extends)
-	close(pw01Reduces)
-	close(pw10Reads)
-	close(pw10Updates)
-	close(pw10Extends)
-	close(pw10Reduces)
-	close(pw11Reads)
-	close(pw11Updates)
-	close(pw11Extends)
-	close(pw11Reduces)
-	close(pw20Reads)
-	close(pw20Updates)
-	close(pw20Extends)
-	close(pw20Reduces)
-	close(pw21Reads)
-	close(pw21Updates)
-	close(pw21Extends)
-	close(pw21Reduces)
+	for _, ch := range pwReads {
+		close(ch)
+	}
+	for _, ch := range pwUpdates {
+		close(ch)
+	}
+	for _, ch := range pwExtends {
+		close(ch)
+	}
+	for _, ch := range pwReduces {
+		close(ch)
+	}
 	fmt.Println("\n=== Engine Shutdown Cleanly ===")
 }
 
 func runTrainingCycle(
 	cycle, numCycles int,
-	edges [6]ResolvedEdgeConfig,
+	batchSize int, // Educational Comment: The size of each micro-batch loaded from CSV. Passed from yaml config.
+	targetColIndex int, // Index of the column containing the target (Y) value. If -1, defaults to the last column.
+	layers []int,
+	edges []ResolvedEdgeConfig,
 	dataFilename string,
 	totalRows int,
-	pw00Reads chan WeightReadRequest,
-	pw00Updates chan WeightUpdateRequest,
-	pw01Reads chan WeightReadRequest,
-	pw01Updates chan WeightUpdateRequest,
-	pw10Reads chan WeightReadRequest,
-	pw10Updates chan WeightUpdateRequest,
-	pw11Reads chan WeightReadRequest,
-	pw11Updates chan WeightUpdateRequest,
-	pw20Reads chan WeightReadRequest,
-	pw20Updates chan WeightUpdateRequest,
-	pw21Reads chan WeightReadRequest,
-	pw21Updates chan WeightUpdateRequest,
+	pwReads map[string]chan WeightReadRequest,
+	pwUpdates map[string]chan WeightUpdateRequest,
+	mode string,
 ) error {
 	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
 
-	s1Ingress := make(chan RawData, 10)
-	s1Requests := make(chan RawTokenRequest, 10)
-	go P1_RawDataPlace(s1Ingress, s1Requests)
-
-	err := T1_LoadCSVTransition(dataFilename, s1Ingress)
-	if err != nil {
-		return fmt.Errorf("T1 failed: %w", err)
+	// Build a map of edge configurations for convenient O(1) key-based lookup
+	edgesMap := make(map[string]ResolvedEdgeConfig)
+	for _, e := range edges {
+		edgesMap[e.EdgeID] = e
 	}
-	close(s1Ingress)
+
+	// p1Place is the generic buffered channel between T1 (CSV reader) and T2 (stamper).
+	p1Place := NewP1RawDataPlace(10)
+
+	t1Chan := make(chan KanBatch, 10)
+	t1ErrCh := make(chan error, 1) // buffered: T1 sends once, we read once
+	go func() {
+		err := T1_LoadCSVTransition(dataFilename, batchSize, targetColIndex, t1Chan)
+		// Close the channel so the bridge loop terminates.
+		close(t1Chan)
+		t1ErrCh <- err // send nil on success, or the error on failure
+	}()
+
+	// Bridge t1Chan to p1Place.Queue
+	go func() {
+		for batch := range t1Chan {
+			p1Place.Queue <- DataEnvelope[KanBatch]{
+				TraceID:  0,
+				Priority: 0,
+				Payload:  batch,
+			}
+		}
+		// Close the destination queue so T2's range loop terminates after the last batch is drained.
+		close(p1Place.Queue)
+	}()
 
 	s2Ingress := make(chan Envelope, 10)
 	s2Requests := make(chan TokenRequest, 10)
 	go P2_SmartPlace(s2Ingress, s2Requests)
 
-	s3_0_Ingress := make(chan Envelope, 10)
-	s3_0_Requests := make(chan TokenRequest, 10)
-	go S3_SharedFeaturePlace(0, s3_0_Ingress, s3_0_Requests, 2)
+	s3Ingresses := make([]chan Envelope, layers[0])
+	s3Requests := make([]chan TokenRequest, layers[0])
+	for i := 0; i < layers[0]; i++ {
+		s3Ingresses[i] = make(chan Envelope, 10)
+		s3Requests[i] = make(chan TokenRequest, 10)
+		go S3_SharedFeaturePlace(i, s3Ingresses[i], s3Requests[i], layers[1])
+	}
 
-	s3_1_Ingress := make(chan Envelope, 10)
-	s3_1_Requests := make(chan TokenRequest, 10)
-	go S3_SharedFeaturePlace(1, s3_1_Ingress, s3_1_Requests, 2)
+	s3IngressCast := make([]chan<- Envelope, len(s3Ingresses))
+	for i, ch := range s3Ingresses {
+		s3IngressCast[i] = ch
+	}
 
-	s3Ingresses := []chan<- Envelope{s3_0_Ingress, s3_1_Ingress}
-
-	// S10 has four layer-1 backprop readers in this architecture, so requests use a larger buffer.
 	s10Ingress := make(chan Envelope, 20)
 	s10Requests := make(chan TokenRequest, 20)
 	go S10_TestDataPlace(s10Ingress, s10Requests)
 
-	pH0Ingress := make(chan Envelope, 20)
-	pH0Requests := make(chan TokenRequest, 20)
-	go P_H_HiddenPlace(0, pH0Ingress, pH0Requests, 2)
+	// Allocate hidden layer places slices:
+	// We need L-1 intermediate layer channels (index 0 to L-2).
+	pHIngress := make([][]chan Envelope, len(layers)-2)
+	pHRequests := make([][]chan TokenRequest, len(layers)-2)
+	pHVaultIngress := make([][]chan Envelope, len(layers)-2)
+	pHVaultRequests := make([][]chan TokenRequest, len(layers)-2)
+	pGradIngress := make([]chan GradientToken, len(layers)-2)
+	pGradRequests := make([]chan GradientRequest, len(layers)-2)
 
-	pH1Ingress := make(chan Envelope, 20)
-	pH1Requests := make(chan TokenRequest, 20)
-	go P_H_HiddenPlace(1, pH1Ingress, pH1Requests, 2)
+	for l := 1; l < len(layers)-1; l++ {
+		dim := layers[l]
+		pHIngress[l-1] = make([]chan Envelope, dim)
+		pHRequests[l-1] = make([]chan TokenRequest, dim)
+		pHVaultIngress[l-1] = make([]chan Envelope, dim)
+		pHVaultRequests[l-1] = make([]chan TokenRequest, dim)
+		pGradIngress[l-1] = make(chan GradientToken, 20)
+		pGradRequests[l-1] = make(chan GradientRequest, 20)
 
-	pH0VaultIngress := make(chan Envelope, 20)
-	pH0VaultRequests := make(chan TokenRequest, 20)
-	go P_H_VaultPlace(0, pH0VaultIngress, pH0VaultRequests)
+		for node := 0; node < dim; node++ {
+			pHIngress[l-1][node] = make(chan Envelope, 20)
+			pHRequests[l-1][node] = make(chan TokenRequest, 20)
+			pHVaultIngress[l-1][node] = make(chan Envelope, 20)
+			pHVaultRequests[l-1][node] = make(chan TokenRequest, 20)
 
-	pH1VaultIngress := make(chan Envelope, 20)
-	pH1VaultRequests := make(chan TokenRequest, 20)
-	go P_H_VaultPlace(1, pH1VaultIngress, pH1VaultRequests)
+			// Spawn Place actors
+			go P_H_HiddenPlace(node, pHIngress[l-1][node], pHRequests[l-1][node], layers[l-1], layers[l+1])
+			go P_H_VaultPlace(node, pHVaultIngress[l-1][node], pHVaultRequests[l-1][node], layers[l+1])
+		}
+
+		go P_Grad_GradientPlace(pGradIngress[l-1], pGradRequests[l-1], layers[l+1], layers[l-1])
+	}
 
 	p4Ingress := make(chan Envelope, 20)
 	p4Requests := make(chan AggregatedTokenRequest, 20)
-	go P4_AggregationPlace(p4Ingress, p4Requests, 2)
+	go P4_AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
 
 	pLossIngress := make(chan ErrorToken, 20)
 	pLossRequests := make(chan ErrorRequest, 20)
 	go P_Loss_LossPlace(pLossIngress, pLossRequests)
 
-	pGradIngress := make(chan GradientToken, 20)
-	pGradRequests := make(chan GradientRequest, 20)
-	go P_Grad_GradientPlace(pGradIngress, pGradRequests, 2)
-
-	// Layer-1 forward edges read feature micro-tokens from S3 and write into hidden fan-in places.
-	t4_00 := NewForwardEdgeTransition(0, 0, "T4_00")
-	t4_01 := NewForwardEdgeTransition(0, 1, "T4_01")
-	t4_10 := NewForwardEdgeTransition(1, 0, "T4_10")
-	t4_11 := NewForwardEdgeTransition(1, 1, "T4_11")
-
-	// Layer-2 forward edges read hidden activations from P_H, preserve raw h in the hidden vault,
-	// and send phi(h) into the output aggregation place.
-	t5_00 := NewForwardEdgeTransition(0, 0, "T5_00")
-	t5_10 := NewForwardEdgeTransition(1, 0, "T5_10")
-
-	// Layer-2 backprop uses the hidden vault as its basis-input source because those weights are
-	// defined over hidden activations h, not over the original S10 input vector.
-	t7_20 := NewBackpropEdgeTransition(0, 0, "T7_20", edges[4].LearningRate, edges[4].GridSize, edges[4].Order)
-	t7_21 := NewBackpropEdgeTransition(0, 1, "T7_21", edges[5].LearningRate, edges[5].GridSize, edges[5].Order)
-
-	// Layer-1 backprop uses the original input vector from S10, so inputIndex selects x0 or x1.
-	t7_00 := NewBackpropEdgeTransition(0, 0, "T7_00", edges[0].LearningRate, edges[0].GridSize, edges[0].Order)
-	t7_01 := NewBackpropEdgeTransition(0, 1, "T7_01", edges[1].LearningRate, edges[1].GridSize, edges[1].Order)
-	t7_10 := NewBackpropEdgeTransition(1, 0, "T7_10", edges[2].LearningRate, edges[2].GridSize, edges[2].Order)
-	t7_11 := NewBackpropEdgeTransition(1, 1, "T7_11", edges[3].LearningRate, edges[3].GridSize, edges[3].Order)
-
 	var wg sync.WaitGroup
-	wg.Add(2)
-	wg.Add(4)
-	wg.Add(2)
+
+	// Dynamic WaitGroup Adding & Spawn Forward transitions:
 	wg.Add(1)
-	wg.Add(2)
-	wg.Add(4)
+	go T2_StamperTransition(p1Place, s2Ingress, &wg)
 
-	go T2_StamperTransition(s1Requests, s2Ingress, &wg)
-	go T3_SplitterTransition(s2Requests, s3Ingresses, s10Ingress, totalRows, &wg)
+	wg.Add(1)
+	go T3_SplitterTransition(s2Requests, s3IngressCast, s10Ingress, totalRows, &wg)
 
-	go t4_00.Run(s3_0_Requests, pw00Reads, pH0Ingress, nil, totalRows, &wg)
-	go t4_01.Run(s3_0_Requests, pw01Reads, pH1Ingress, nil, totalRows, &wg)
-	go t4_10.Run(s3_1_Requests, pw10Reads, pH0Ingress, nil, totalRows, &wg)
-	go t4_11.Run(s3_1_Requests, pw11Reads, pH1Ingress, nil, totalRows, &wg)
+	for l := 0; l < len(layers)-1; l++ {
+		inDim := layers[l]
+		outDim := layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 
-	go t5_00.Run(pH0Requests, pw20Reads, p4Ingress, pH0VaultIngress, totalRows, &wg)
-	go t5_10.Run(pH1Requests, pw21Reads, p4Ingress, pH1VaultIngress, totalRows, &wg)
+				var srcReq chan<- TokenRequest
+				if l == 0 {
+					srcReq = s3Requests[i]
+				} else {
+					srcReq = pHRequests[l-1][i]
+				}
 
+				var dstIng chan<- Envelope
+				if l < len(layers)-2 {
+					dstIng = pHIngress[l][j]
+				} else {
+					dstIng = p4Ingress
+				}
+
+				var vaultIng chan<- Envelope
+				if l > 0 && j == 0 {
+					vaultIng = pHVaultIngress[l-1][i]
+				}
+
+				wg.Add(1)
+				if mode == "lut" {
+					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
+					go tFwd.Run(srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+				} else {
+					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
+					go tFwd.Run(srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+				}
+			}
+		}
+	}
+
+	wg.Add(1)
 	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
 
-	go t7_20.Run(pLossRequests, nil, pH0VaultRequests, pw20Reads, pw20Updates, pGradIngress, totalRows, &wg)
-	go t7_21.Run(pLossRequests, nil, pH1VaultRequests, pw21Reads, pw21Updates, pGradIngress, totalRows, &wg)
+	// Spawn Backprop edge transitions:
+	for l := len(layers) - 2; l >= 0; l-- {
+		inDim := layers[l]
+		outDim := layers[l+1]
+		for i := 0; i < inDim; i++ {
+			for j := 0; j < outDim; j++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				edgeConf := edgesMap[edgeID]
 
-	go t7_00.Run(nil, pGradRequests, s10Requests, pw00Reads, pw00Updates, nil, totalRows, &wg)
-	go t7_01.Run(nil, pGradRequests, s10Requests, pw01Reads, pw01Updates, nil, totalRows, &wg)
-	go t7_10.Run(nil, pGradRequests, s10Requests, pw10Reads, pw10Updates, nil, totalRows, &wg)
-	go t7_11.Run(nil, pGradRequests, s10Requests, pw11Reads, pw11Updates, nil, totalRows, &wg)
+				var pLossReq chan<- ErrorRequest
+				if l == len(layers)-2 {
+					pLossReq = pLossRequests
+				}
+
+				var pGradReq chan<- GradientRequest
+				if l < len(layers)-2 {
+					pGradReq = pGradRequests[l]
+				}
+
+				var basisReq chan<- TokenRequest
+				var inputIndex int
+				if l == 0 {
+					basisReq = s10Requests
+					inputIndex = i
+				} else {
+					basisReq = pHVaultRequests[l-1][i]
+					inputIndex = 0
+				}
+
+				var gradIng chan<- GradientToken
+				if l > 0 {
+					gradIng = pGradIngress[l-1]
+				}
+
+				// Educational Comment for Beginner Go Programmers:
+				// The backprop transition needs both the source node index 'i' and destination node index 'j'.
+				// - 'j' identifies which downstream node's gradient to request (from pGradRequests).
+				// - 'i' identifies which upstream node's gradient to emit (into gradIngress).
+				// We pass both directly so the transition can route gradients correctly on arbitrary topologies.
+				wg.Add(1)
+				if mode == "lut" {
+					tBack := NewLutBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate)
+					go tBack.Run(pLossReq, pGradReq, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
+				} else {
+					tBack := NewBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate, edgeConf.GridSize, edgeConf.Order)
+					go tBack.Run(pLossReq, pGradReq, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
+				}
+			}
+		}
+	}
 
 	wg.Wait()
 
-	close(s1Requests)
+	if t1Err := <-t1ErrCh; t1Err != nil {
+		return fmt.Errorf("T1 CSV ingestion failed: %w", t1Err)
+	}
+
+	// Close all requests channels
 	close(s2Requests)
-	close(s3_0_Requests)
-	close(s3_1_Requests)
+	for _, ch := range s3Requests {
+		close(ch)
+	}
 	close(s10Requests)
-	close(pH0Requests)
-	close(pH1Requests)
-	close(pH0VaultRequests)
-	close(pH1VaultRequests)
+	for l := 0; l < len(layers)-2; l++ {
+		for _, ch := range pHRequests[l] {
+			close(ch)
+		}
+		for _, ch := range pHVaultRequests[l] {
+			close(ch)
+		}
+		close(pGradRequests[l])
+	}
 	close(p4Requests)
 	close(pLossRequests)
-	close(pGradRequests)
 
+	// Close all ingress channels
 	close(s2Ingress)
-	close(s3_0_Ingress)
-	close(s3_1_Ingress)
+	for _, ch := range s3Ingresses {
+		close(ch)
+	}
 	close(s10Ingress)
-	close(pH0Ingress)
-	close(pH1Ingress)
-	close(pH0VaultIngress)
-	close(pH1VaultIngress)
+	for l := 0; l < len(layers)-2; l++ {
+		for _, ch := range pHIngress[l] {
+			close(ch)
+		}
+		for _, ch := range pHVaultIngress[l] {
+			close(ch)
+		}
+		close(pGradIngress[l])
+	}
 	close(p4Ingress)
 	close(pLossIngress)
-	close(pGradIngress)
+
 	time.Sleep(50 * time.Millisecond)
 
 	return nil
 }
 
+type edgeLutWeightsExport struct {
+	MinX    float64   `json:"min_x"`
+	MaxX    float64   `json:"max_x"`
+	LUT     []float64 `json:"lut"`
+}
+
+type finalLutWeightsExport struct {
+	NumBins int                             `json:"num_bins"`
+	Edges   map[string]edgeLutWeightsExport `json:"edges"`
+}
+
+// getExportKey maps dynamic edge IDs (like L1_00) to legacy naming conventions (like w00/l00)
+// if and only if the network shape matches the classic [2, 2, 1] topology.
+// This preserves backward-compatibility with downstream notebooks and visualizers.
+func getExportKey(edgeID string, layers []int, mode string) string {
+	if len(layers) == 3 && layers[0] == 2 && layers[1] == 2 && layers[2] == 1 {
+		prefix := "w"
+		if mode == "lut" {
+			prefix = "l"
+		}
+		switch edgeID {
+		case "L1_00":
+			return prefix + "00"
+		case "L1_01":
+			return prefix + "01"
+		case "L1_10":
+			return prefix + "10"
+		case "L1_11":
+			return prefix + "11"
+		case "L2_00":
+			return prefix + "20"
+		case "L2_10":
+			return prefix + "21"
+		}
+	}
+	return edgeID
+}
+
+// writeFinalLutWeightsJSON writes the final network weights in LUT mode to a JSON file.
+// It converts internal scaling back to floating point space for export.
+func writeFinalLutWeightsJSON(path string, layers []int, luts map[string]*LutWeights) error {
+	edgesMap := make(map[string]edgeLutWeightsExport)
+	var anyLw *LutWeights
+	for edgeID, lw := range luts {
+		anyLw = lw
+		multiplier := float64(int(1 << lw.ScaleShift))
+		minX := float64(lw.MinX) / multiplier
+		maxX := float64(lw.MaxX) / multiplier
+
+		lut := make([]float64, len(lw.LUT))
+		for i, val := range lw.LUT {
+			lut[i] = float64(val) / multiplier
+		}
+
+		key := getExportKey(edgeID, layers, "lut")
+		edgesMap[key] = edgeLutWeightsExport{
+			MinX: minX,
+			MaxX: maxX,
+			LUT:  lut,
+		}
+	}
+
+	numBins := 0
+	if anyLw != nil {
+		numBins = int(anyLw.NumBins)
+	}
+
+	payload := finalLutWeightsExport{
+		NumBins: numBins,
+		Edges:   edgesMap,
+	}
+
+	fmt.Printf("\n[Weights Export]\n")
+	l1Edges := layers[0] * layers[1]
+	l2Edges := layers[1] * layers[2]
+	fmt.Printf("  Layer 1: %d edges, bins=%d\n", l1Edges, numBins)
+
+	var sampleLw *LutWeights
+	for edgeID, lw := range luts {
+		if len(layers) > 2 && (edgeID == "L2_00" || edgeID == fmt.Sprintf("L%d_00", len(layers)-1)) {
+			sampleLw = lw
+			break
+		}
+	}
+	if sampleLw != nil {
+		multiplier := float64(int(1 << sampleLw.ScaleShift))
+		fmt.Printf("  Layer %d: %d edges, domain=[%.4f, %.4f]\n", len(layers)-1, l2Edges, float64(sampleLw.MinX)/multiplier, float64(sampleLw.MaxX)/multiplier)
+	} else {
+		fmt.Printf("  Layer %d: %d edges\n", len(layers)-1, l2Edges)
+	}
+	fmt.Printf("  Results written to: %s\n", path)
+
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(payload)
+}
+
+// writeLutPredictionsCSV evaluates the final KAN model in LUT mode for all rows and writes predictions to CSV.
+func writeLutPredictionsCSV(
+	path string,
+	rows []csvRow,
+	layers []int,
+	luts map[string]*LutWeights,
+) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("failed to create predictions file: %w", err)
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	header := make([]string, 0, layers[0]+2)
+	for i := 0; i < layers[0]; i++ {
+		header = append(header, fmt.Sprintf("x%d", i))
+	}
+	header = append(header, "y_actual", "y_predicted")
+	if err := writer.Write(header); err != nil {
+		return fmt.Errorf("failed to write predictions CSV header: %w", err)
+	}
+
+	for _, row := range rows {
+		pred := evaluateNetworkLut(row.X, layers, luts)
+
+		record := make([]string, 0, layers[0]+2)
+		for _, xVal := range row.X {
+			record = append(record, fmt.Sprintf("%.6f", xVal))
+		}
+		record = append(record,
+			fmt.Sprintf("%.6f", row.Y),
+			fmt.Sprintf("%.6f", pred),
+		)
+
+		if err := writer.Write(record); err != nil {
+			return fmt.Errorf("failed to write predictions CSV row: %w", err)
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
+}
+
+// readWeightSnapshot requests the current SplineWeights state from a weight place goroutine.
 func readWeightSnapshot(reads chan<- WeightReadRequest) *SplineWeights {
 	inbox := make(chan *SplineWeights, 1)
 	reads <- WeightReadRequest{ReplyTo: inbox}
 	return <-inbox
+}
+
+// readLutSnapshot requests the current LutWeights state from a weight place goroutine.
+func readLutSnapshot(reads chan<- WeightReadRequest) *LutWeights {
+	inbox := make(chan *LutWeights, 1)
+	reads <- WeightReadRequest{ReplyToLut: inbox}
+	return <-inbox
+}
+
+// evaluateNetworkLut computes the output of the multi-layer KAN LUT network for a single input vector.
+func evaluateNetworkLut(x []float64, layers []int, luts map[string]*LutWeights) float64 {
+	currentActivations := make([]float64, len(x))
+	copy(currentActivations, x)
+
+	for l := 0; l < len(layers)-1; l++ {
+		inDim := layers[l]
+		outDim := layers[l+1]
+		nextActivations := make([]float64, outDim)
+
+		for j := 0; j < outDim; j++ {
+			sum := 0.0
+			for i := 0; i < inDim; i++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				lw := luts[edgeID]
+				multiplier := float64(int(1 << lw.ScaleShift))
+
+				xQuant := int32(math.Round(currentActivations[i] * multiplier))
+				idx := GetLutIndex(xQuant, lw.MinX, lw.MaxX, lw.NumBins)
+				phi := lw.LUT[idx]
+				sum += float64(phi) / multiplier
+			}
+			nextActivations[j] = sum
+		}
+		currentActivations = nextActivations
+	}
+
+	return currentActivations[0]
+}
+
+// computeMSELut evaluates the general KAN network using discrete LUT bin lookups recursively.
+func computeMSELut(rows []csvRow, layers []int, luts map[string]*LutWeights) float64 {
+	if len(rows) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for _, row := range rows {
+		pred := evaluateNetworkLut(row.X, layers, luts)
+		diff := row.Y - pred
+		sum += diff * diff
+	}
+	return sum / float64(len(rows))
 }
 
 type edgeWeightsExport struct {
@@ -823,6 +1301,7 @@ type trainingConfigExport struct {
 	Converged       bool    `json:"converged"`
 }
 
+// writeResultsOutputs handles saving all training results, history, configuration metadata, and learned weights.
 func writeResultsOutputs(
 	cfg *Config,
 	prefix string,
@@ -841,12 +1320,7 @@ func writeResultsOutputs(
 	gridEventHistory []string,
 	hasTest bool,
 	learningRate float64,
-	pw00Reads chan WeightReadRequest,
-	pw01Reads chan WeightReadRequest,
-	pw10Reads chan WeightReadRequest,
-	pw11Reads chan WeightReadRequest,
-	pw20Reads chan WeightReadRequest,
-	pw21Reads chan WeightReadRequest,
+	pwReads map[string]chan WeightReadRequest,
 ) {
 	resultsDir := cfg.Output.ResultsDir
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
@@ -854,16 +1328,20 @@ func writeResultsOutputs(
 		return
 	}
 
-	// Educational Comment for Beginner Go Programmers:
-	// We query the final weight snapshots from each edge actor (P_W place goroutine) once here.
-	// This reduces overhead from repeated channel requests and ensures all export formats
-	// share the exact same snapshot, even as background state transitions complete.
-	w00 := readWeightSnapshot(pw00Reads)
-	w01 := readWeightSnapshot(pw01Reads)
-	w10 := readWeightSnapshot(pw10Reads)
-	w11 := readWeightSnapshot(pw11Reads)
-	w20 := readWeightSnapshot(pw20Reads)
-	w21 := readWeightSnapshot(pw21Reads)
+	var cycleLuts map[string]*LutWeights
+	var cycleSplines map[string]*SplineWeights
+
+	if cfg.Blueprint.Mode == "lut" {
+		cycleLuts = make(map[string]*LutWeights)
+		for edgeID, ch := range pwReads {
+			cycleLuts[edgeID] = readLutSnapshot(ch)
+		}
+	} else {
+		cycleSplines = make(map[string]*SplineWeights)
+		for edgeID, ch := range pwReads {
+			cycleSplines[edgeID] = readWeightSnapshot(ch)
+		}
+	}
 
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
@@ -874,22 +1352,40 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveWeights {
 		finalWeightsPath := resultPath(resultsDir, prefix, "final_weights.json")
-		if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeFinalLutWeightsJSON(finalWeightsPath, cfg.Network.Layers, cycleLuts); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+			}
+		} else {
+			if err := writeFinalWeightsJSON(finalWeightsPath, finalGridSize, cfg.Splines.Order, cfg.Network.Layers, cycleSplines); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", finalWeightsPath, err)
+			}
 		}
 	}
 
 	if cfg.Output.SaveTest && hasTest && len(testRows) > 0 {
 		testPredPath := resultPath(resultsDir, prefix, "test_predictions.csv")
-		if err := writePredictionsCSV(testPredPath, testRows, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeLutPredictionsCSV(testPredPath, testRows, cfg.Network.Layers, cycleLuts); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+			}
+		} else {
+			if err := writePredictionsCSV(testPredPath, testRows, cfg.Network.Layers, cycleSplines); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", testPredPath, err)
+			}
 		}
 	}
 
 	if cfg.Output.SaveTrain && len(rows) > 0 {
 		trainPredPath := resultPath(resultsDir, prefix, "train_predictions.csv")
-		if err := writePredictionsCSV(trainPredPath, rows, w00, w01, w10, w11, w20, w21); err != nil {
-			fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+		if cfg.Blueprint.Mode == "lut" {
+			if err := writeLutPredictionsCSV(trainPredPath, rows, cfg.Network.Layers, cycleLuts); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+			}
+		} else {
+			if err := writePredictionsCSV(trainPredPath, rows, cfg.Network.Layers, cycleSplines); err != nil {
+				fmt.Printf("[Warning] could not write %s: %v\n", trainPredPath, err)
+			}
 		}
 	}
 
@@ -922,6 +1418,7 @@ func writeResultsOutputs(
 	}
 }
 
+// writeMSEHistoryCSV saves the training progress over all training cycles.
 func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, actualCycles int, hasTest bool) error {
 	file, err := os.Create(path)
 	if err != nil {
@@ -955,30 +1452,46 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	return writer.Error()
 }
 
-func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, w00, w01, w10, w11, w20, w21 *SplineWeights) error {
+// writeFinalWeightsJSON writes final spline weights to JSON.
+func writeFinalWeightsJSON(
+	path string,
+	finalGrid int,
+	splineOrder int,
+	layers []int,
+	splines map[string]*SplineWeights,
+) error {
+	edgesMap := make(map[string]edgeWeightsExport)
+	for edgeID, w := range splines {
+		key := getExportKey(edgeID, layers, "bspline")
+		edgesMap[key] = edgeWeightsExport{
+			Grid:    append([]float64{}, w.Grid...),
+			Weights: append([]float64{}, w.Weights...),
+		}
+	}
+
 	payload := finalWeightsExport{
 		GridSize: finalGrid,
 		Order:    splineOrder,
-		Edges: map[string]edgeWeightsExport{
-			"w00": {Grid: append([]float64{}, w00.Grid...), Weights: append([]float64{}, w00.Weights...)},
-			"w01": {Grid: append([]float64{}, w01.Grid...), Weights: append([]float64{}, w01.Weights...)},
-			"w10": {Grid: append([]float64{}, w10.Grid...), Weights: append([]float64{}, w10.Weights...)},
-			"w11": {Grid: append([]float64{}, w11.Grid...), Weights: append([]float64{}, w11.Weights...)},
-			"w20": {Grid: append([]float64{}, w20.Grid...), Weights: append([]float64{}, w20.Weights...)},
-			"w21": {Grid: append([]float64{}, w21.Grid...), Weights: append([]float64{}, w21.Weights...)},
-		},
+		Edges:    edgesMap,
 	}
 
-	// Educational Comment for Beginner Go Programmers:
-	// Here we print a formatted, structured summary of the weight export to the console.
-	// fmt.Printf allows us to format a string using verbs like:
-	// - %d for printing integers (e.g. number of edges, grid size, order)
-	// - %.4f for printing float64 numbers with exactly 4 decimal places (e.g. domain boundaries)
-	// - %s for printing strings (e.g. file path)
-	// This helps developers visually inspect the model configuration directly on screen.
 	fmt.Printf("\n[Weights Export]\n")
-	fmt.Printf("  Layer 1: %d edges, grid=%d, order=%d\n", 4, finalGrid, splineOrder)
-	fmt.Printf("  Layer 2: %d edges, domain=[%.4f, %.4f]\n", 2, w20.MinX, w20.MaxX)
+	l1Edges := layers[0] * layers[1]
+	l2Edges := layers[1] * layers[2]
+	fmt.Printf("  Layer 1: %d edges, grid=%d, order=%d\n", l1Edges, finalGrid, splineOrder)
+
+	var sampleW *SplineWeights
+	for edgeID, w := range splines {
+		if len(layers) > 2 && (edgeID == "L2_00" || edgeID == fmt.Sprintf("L%d_00", len(layers)-1)) {
+			sampleW = w
+			break
+		}
+	}
+	if sampleW != nil {
+		fmt.Printf("  Layer %d: %d edges, domain=[%.4f, %.4f]\n", len(layers)-1, l2Edges, sampleW.MinX, sampleW.MaxX)
+	} else {
+		fmt.Printf("  Layer %d: %d edges\n", len(layers)-1, l2Edges)
+	}
 	fmt.Printf("  Results written to: %s\n", path)
 
 	file, err := os.Create(path)
@@ -992,17 +1505,12 @@ func writeFinalWeightsJSON(path string, finalGrid int, splineOrder int, w00, w01
 	return encoder.Encode(payload)
 }
 
-// writePredictionsCSV evaluates the final 2-2-1 KAN model predictions for the provided dataset rows
-// and writes them into a CSV file.
-//
-// Educational Comment for Beginner Go Programmers:
-// - Pointers (*SplineWeights) are passed to avoid copying structure data, improving execution speed.
-// - CSV writing in Go uses the standard "encoding/csv" package. We call Flush() at the end to make sure
-//   all written lines are flushed from memory buffers to the physical file on disk.
+// writePredictionsCSV evaluates final spline predictions and writes to CSV.
 func writePredictionsCSV(
 	path string,
 	rows []csvRow,
-	w00, w01, w10, w11, w20, w21 *SplineWeights,
+	layers []int,
+	splines map[string]*SplineWeights,
 ) error {
 	file, err := os.Create(path)
 	if err != nil {
@@ -1011,27 +1519,26 @@ func writePredictionsCSV(
 	defer file.Close()
 
 	writer := csv.NewWriter(file)
-	if err := writer.Write([]string{"x0", "x1", "y_actual", "y_predicted"}); err != nil {
+	header := make([]string, 0, layers[0]+2)
+	for i := 0; i < layers[0]; i++ {
+		header = append(header, fmt.Sprintf("x%d", i))
+	}
+	header = append(header, "y_actual", "y_predicted")
+	if err := writer.Write(header); err != nil {
 		return fmt.Errorf("failed to write predictions CSV header: %w", err)
 	}
 
 	for _, row := range rows {
-		// Layer 1 hidden node activations
-		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
-			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
-		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
-			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
+		pred := evaluateNetwork(row.X, layers, splines)
 
-		// Layer 2 output node prediction
-		pred := EvaluateSpline(h0, w20.Weights, w20.Grid, w20.Order) +
-			EvaluateSpline(h1, w21.Weights, w21.Grid, w21.Order)
-
-		record := []string{
-			fmt.Sprintf("%.6f", row.X[0]),
-			fmt.Sprintf("%.6f", row.X[1]),
+		record := make([]string, 0, layers[0]+2)
+		for _, xVal := range row.X {
+			record = append(record, fmt.Sprintf("%.6f", xVal))
+		}
+		record = append(record,
 			fmt.Sprintf("%.6f", row.Y),
 			fmt.Sprintf("%.6f", pred),
-		}
+		)
 
 		if err := writer.Write(record); err != nil {
 			return fmt.Errorf("failed to write predictions CSV row: %w", err)
@@ -1060,96 +1567,124 @@ type csvRow struct {
 	Y float64
 }
 
-// estimateHiddenRange estimates the hidden-layer input domain used by layer-2 edges.
-// With identity initialisation on layer-1, h0 and h1 are approximately x0 + x1.
-func estimateHiddenRange(rows []csvRow) (h0Min, h0Max, h1Min, h1Max float64) {
-	h0Min, h1Min = math.MaxFloat64, math.MaxFloat64
-	h0Max, h1Max = -math.MaxFloat64, -math.MaxFloat64
+// NodeDomain defines range boundaries.
+type NodeDomain struct {
+	Min float64
+	Max float64
+}
+
+// estimateNodeActivation recursively estimates the activation of node 'nodeIdx' in 'layerIdx'
+// under identity initialization.
+func estimateNodeActivation(x []float64, layers []int, layerIdx int, nodeIdx int) float64 {
+	if layerIdx == 0 {
+		return x[nodeIdx]
+	}
+	sum := 0.0
+	prevDim := layers[layerIdx-1]
+	for i := 0; i < prevDim; i++ {
+		sum += estimateNodeActivation(x, layers, layerIdx-1, i)
+	}
+	return sum
+}
+
+// estimateNodeDomains calculates the estimated activation range (min/max) for each node
+// across all layers, based on the dataset rows.
+func estimateNodeDomains(rows []csvRow, layers []int) [][]NodeDomain {
+	domains := make([][]NodeDomain, len(layers))
+	for l, dim := range layers {
+		domains[l] = make([]NodeDomain, dim)
+		for i := 0; i < dim; i++ {
+			domains[l][i] = NodeDomain{Min: math.MaxFloat64, Max: -math.MaxFloat64}
+		}
+	}
 
 	for _, row := range rows {
-		h0 := row.X[0] + row.X[1]
-		h1 := row.X[0] + row.X[1]
-
-		if h0 < h0Min {
-			h0Min = h0
-		}
-		if h0 > h0Max {
-			h0Max = h0
-		}
-		if h1 < h1Min {
-			h1Min = h1
-		}
-		if h1 > h1Max {
-			h1Max = h1
+		for l, dim := range layers {
+			for i := 0; i < dim; i++ {
+				val := estimateNodeActivation(row.X, layers, l, i)
+				if val < domains[l][i].Min {
+					domains[l][i].Min = val
+				}
+				if val > domains[l][i].Max {
+					domains[l][i].Max = val
+				}
+			}
 		}
 	}
 
 	if len(rows) == 0 {
-		return 0.0, 1.0, 0.0, 1.0
+		for l, dim := range layers {
+			for i := 0; i < dim; i++ {
+				domains[l][i] = NodeDomain{Min: 0.0, Max: 1.0}
+			}
+		}
 	}
-
-	return
+	return domains
 }
 
-type hiddenDomainDiagnostics struct {
-	h0Min      float64
-	h0Max      float64
-	h1Min      float64
-	h1Max      float64
-	h0DomainLo float64
-	h0DomainHi float64
-	h1DomainLo float64
-	h1DomainHi float64
-	h0OutPct   float64
-	h1OutPct   float64
+// evaluateNodeActivationActual calculates the actual activation of node 'nodeIdx' in 'layerIdx'
+// using the current B-spline weights.
+func evaluateNodeActivationActual(x []float64, layers []int, layerIdx int, nodeIdx int, splines map[string]*SplineWeights) float64 {
+	if layerIdx == 0 {
+		return x[nodeIdx]
+	}
+	sum := 0.0
+	prevDim := layers[layerIdx-1]
+	for i := 0; i < prevDim; i++ {
+		edgeID := fmt.Sprintf("L%d_%d%d", layerIdx, i, nodeIdx)
+		w := splines[edgeID]
+		inVal := evaluateNodeActivationActual(x, layers, layerIdx-1, i, splines)
+		sum += EvaluateSpline(inVal, w.Weights, w.Grid, w.Order)
+	}
+	return sum
 }
 
-func collectHiddenDomainDiagnostics(rows []csvRow, w00, w01, w10, w11, w20, w21 *SplineWeights) hiddenDomainDiagnostics {
-	d := hiddenDomainDiagnostics{}
+// printHiddenDomainDiagnostics prints domain coverage diagnostic statistics for all hidden nodes
+// across all hidden layers.
+func printHiddenDomainDiagnostics(rows []csvRow, layers []int, splines map[string]*SplineWeights, cycle int) {
 	if len(rows) == 0 {
-		return d
+		return
 	}
+	fmt.Printf("\n[Domain Diagnostics: Cycle %d]\n", cycle)
 
-	d.h0Min, d.h1Min = math.MaxFloat64, math.MaxFloat64
-	d.h0Max, d.h1Max = -math.MaxFloat64, -math.MaxFloat64
-	d.h0DomainLo = w20.Grid[w20.Order]
-	d.h0DomainHi = w20.Grid[len(w20.Grid)-w20.Order-1]
-	d.h1DomainLo = w21.Grid[w21.Order]
-	d.h1DomainHi = w21.Grid[len(w21.Grid)-w21.Order-1]
+	for l := 1; l < len(layers)-1; l++ {
+		dim := layers[l]
+		fmt.Printf("  Hidden Layer %d (dimension %d):\n", l, dim)
 
-	h0Out := 0
-	h1Out := 0
+		for i := 0; i < dim; i++ {
+			minAct, maxAct := math.MaxFloat64, -math.MaxFloat64
+			outCount := 0
 
-	for _, row := range rows {
-		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
-			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
-		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
-			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
+			edgeID := fmt.Sprintf("L%d_%d0", l+1, i)
+			w, exists := splines[edgeID]
+			var gridMin, gridMax float64
+			if exists {
+				gridMin = w.Grid[w.Order]
+				gridMax = w.Grid[len(w.Grid)-w.Order-1]
+			}
 
-		if h0 < d.h0Min {
-			d.h0Min = h0
-		}
-		if h0 > d.h0Max {
-			d.h0Max = h0
-		}
-		if h1 < d.h1Min {
-			d.h1Min = h1
-		}
-		if h1 > d.h1Max {
-			d.h1Max = h1
-		}
+			for _, row := range rows {
+				act := evaluateNodeActivationActual(row.X, layers, l, i, splines)
+				if act < minAct {
+					minAct = act
+				}
+				if act > maxAct {
+					maxAct = act
+				}
+				if exists && (act < gridMin || act > gridMax) {
+					outCount++
+				}
+			}
 
-		if h0 < d.h0DomainLo || h0 > d.h0DomainHi {
-			h0Out++
-		}
-		if h1 < d.h1DomainLo || h1 > d.h1DomainHi {
-			h1Out++
+			outPct := 100.0 * float64(outCount) / float64(len(rows))
+			if exists {
+				fmt.Printf("    Node %d: act range=[%.4f, %.4f], grid range=[%.4f, %.4f], out-of-grid=%.2f%%\n",
+					i, minAct, maxAct, gridMin, gridMax, outPct)
+			} else {
+				fmt.Printf("    Node %d: act range=[%.4f, %.4f]\n", i, minAct, maxAct)
+			}
 		}
 	}
-
-	d.h0OutPct = 100 * float64(h0Out) / float64(len(rows))
-	d.h1OutPct = 100 * float64(h1Out) / float64(len(rows))
-	return d
 }
 
 // loadCSVRows reads the entire dataset into memory for verification.
@@ -1195,32 +1730,46 @@ func loadCSVRows(filename string) ([]csvRow, error) {
 	return rows, nil
 }
 
-// computeMSE evaluates the fixed 2-2-1 two-layer KAN:
-// h0 = phi_00(x0) + phi_10(x1)
-// h1 = phi_01(x0) + phi_11(x1)
-// out = phi_20(h0) + phi_21(h1)
-func computeMSE(rows []csvRow, w00, w01, w10, w11, w20, w21 *SplineWeights) float64 {
+// evaluateNetwork computes the output of the multi-layer KAN B-spline network for a single input vector.
+func evaluateNetwork(x []float64, layers []int, splines map[string]*SplineWeights) float64 {
+	currentActivations := make([]float64, len(x))
+	copy(currentActivations, x)
+
+	for l := 0; l < len(layers)-1; l++ {
+		inDim := layers[l]
+		outDim := layers[l+1]
+		nextActivations := make([]float64, outDim)
+
+		for j := 0; j < outDim; j++ {
+			sum := 0.0
+			for i := 0; i < inDim; i++ {
+				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+				w := splines[edgeID]
+				sum += EvaluateSpline(currentActivations[i], w.Weights, w.Grid, w.Order)
+			}
+			nextActivations[j] = sum
+		}
+		currentActivations = nextActivations
+	}
+
+	return currentActivations[0]
+}
+
+// computeMSE evaluates the general multi-layer KAN B-spline network predictions.
+func computeMSE(rows []csvRow, layers []int, splines map[string]*SplineWeights) float64 {
 	if len(rows) == 0 {
 		return 0
 	}
 	sum := 0.0
 	for _, row := range rows {
-		h0 := EvaluateSpline(row.X[0], w00.Weights, w00.Grid, w00.Order) +
-			EvaluateSpline(row.X[1], w10.Weights, w10.Grid, w10.Order)
-		h1 := EvaluateSpline(row.X[0], w01.Weights, w01.Grid, w01.Order) +
-			EvaluateSpline(row.X[1], w11.Weights, w11.Grid, w11.Order)
-
-		pred := EvaluateSpline(h0, w20.Weights, w20.Grid, w20.Order) +
-			EvaluateSpline(h1, w21.Weights, w21.Grid, w21.Order)
-
+		pred := evaluateNetwork(row.X, layers, splines)
 		diff := row.Y - pred
 		sum += diff * diff
 	}
 	return sum / float64(len(rows))
 }
 
-// countCSVRows counts data rows in a CSV file so worker loops know
-// exactly how many samples T1 will ingest.
+// countCSVRows counts data rows in a CSV file.
 func countCSVRows(filename string) (int, error) {
 	file, err := os.Open(filename)
 	if err != nil {
