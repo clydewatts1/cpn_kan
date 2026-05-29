@@ -7,6 +7,7 @@ import matplotlib.patches as mpatches
 import matplotlib.gridspec as gridspec
 from matplotlib.lines import Line2D
 from pathlib import Path
+import sys
 
 try:
     from scipy.optimize import curve_fit
@@ -67,6 +68,18 @@ class KanVisualizer:
         
         self.load_data()
 
+    def normalize_edge_key(self, key):
+        """Map legacy edge names (w00/l00) to dynamic standard IDs (L1_00)."""
+        if key.startswith(('w', 'l')):
+            prefix = key[0]
+            layer_node = key[1:] # e.g. "00"
+            if len(layer_node) == 2:
+                if layer_node.startswith('2'):
+                    return f"L2_{layer_node[1]}0"
+                else:
+                    return f"L1_{layer_node[0]}{layer_node[1]}"
+        return key
+
     def load_data(self):
         self.mse_df = pd.read_csv(self.results_dir / f'{self.prefix}mse_history.csv')
         self.weights = json.loads((self.results_dir / f'{self.prefix}final_weights.json').read_text())
@@ -82,16 +95,78 @@ class KanVisualizer:
             self.order = None
         else:
             self.order = self.weights['order']
+
+        # Reconstruct layers dynamically from the edge keys
+        self.edge_map = {}
+        max_layer = 1
+        for key in self.weights['edges'].keys():
+            norm_key = self.normalize_edge_key(key)
+            self.edge_map[norm_key] = key
+            parts = norm_key.split('_')
+            if len(parts) == 2 and parts[0].startswith('L'):
+                try:
+                    layer_num = int(parts[0][1:])
+                    if layer_num > max_layer:
+                        max_layer = layer_num
+                except ValueError:
+                    pass
+        
+        num_layers = max_layer + 1
+        layers = [0] * num_layers
+        
+        # Group keys by layer to analyze node string lengths and parse coordinates
+        layer_node_strs = {l: [] for l in range(1, num_layers)}
+        for norm_key in self.edge_map.keys():
+            parts = norm_key.split('_')
+            if len(parts) == 2 and parts[0].startswith('L'):
+                layer_num = int(parts[0][1:])
+                layer_node_strs[layer_num].append(parts[1])
+                
+        self.parsed_edges = {}  # norm_key -> (in_node, out_node)
+        for layer_num, node_strs in layer_node_strs.items():
+            layer_idx = layer_num - 1
+            max_len = max(len(s) for s in node_strs) if node_strs else 2
             
-        prefix_char = 'l' if self.is_lut else 'w'
-        self.edge_meta = {
-            f'{prefix_char}00': ('Layer 1 · x₀ → h₀', 'steelblue'),
-            f'{prefix_char}01': ('Layer 1 · x₀ → h₁', 'deepskyblue'),
-            f'{prefix_char}10': ('Layer 1 · x₁ → h₀', 'coral'),
-            f'{prefix_char}11': ('Layer 1 · x₁ → h₁', 'tomato'),
-            f'{prefix_char}20': ('Layer 2 · h₀ → out', 'mediumseagreen'),
-            f'{prefix_char}21': ('Layer 2 · h₁ → out', 'seagreen'),
-        }
+            split_at_1_valid = True
+            for s in node_strs:
+                if len(s) > 2 and s[1] == '0':
+                    split_at_1_valid = False
+                    break
+            
+            if split_at_1_valid and max_len > 2:
+                split_fn = lambda s: (int(s[0]), int(s[1:]))
+            else:
+                split_fn = lambda s: (int(s[:-1]), int(s[-1]))
+                
+            for s in node_strs:
+                in_node, out_node = split_fn(s)
+                norm_key = f"L{layer_num}_{s}"
+                self.parsed_edges[norm_key] = (in_node, out_node)
+                layers[layer_idx] = max(layers[layer_idx], in_node + 1)
+                layers[layer_idx + 1] = max(layers[layer_idx + 1], out_node + 1)
+            
+        self.layers = layers
+
+        # Generate edge metadata dynamically
+        self.edge_meta = {}
+        colors_palette = [
+            'steelblue', 'deepskyblue', 'coral', 'tomato', 
+            'mediumseagreen', 'seagreen', 'darkorchid', 'mediumvioletred', 
+            'gold', 'darkturquoise', 'olive', 'crimson', 'rebeccapurple'
+        ]
+        
+        sorted_keys = sorted(self.weights['edges'].keys(), key=lambda k: self.normalize_edge_key(k))
+        for idx, key in enumerate(sorted_keys):
+            norm_key = self.normalize_edge_key(key)
+            parts = norm_key.split('_')
+            layer_num = int(parts[0][1:])
+            in_node, out_node = self.parsed_edges[norm_key]
+            
+            in_lbl = f"x{in_node}" if layer_num == 1 else f"h{layer_num-1}_{in_node}"
+            out_lbl = "out" if layer_num == len(self.layers) - 1 else f"h{layer_num}_{out_node}"
+            title = f"Layer {layer_num} · {in_lbl} → {out_lbl}"
+            color = colors_palette[idx % len(colors_palette)]
+            self.edge_meta[key] = (title, color)
 
         self.x_plot = np.linspace(0.0, 1.0, 300)
         self.curves = {}
@@ -191,10 +266,20 @@ class KanVisualizer:
         plt.show()
 
     def plot_spline_curves(self):
-        fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharex=True)
+        num_edges = len(self.edge_meta)
+        cols = min(3, num_edges)
+        rows = math.ceil(num_edges / cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 4 * rows), sharex=True)
         title_prefix = 'Learned LUT' if self.is_lut else 'Learned B-Spline'
-        fig.suptitle(f'{title_prefix} Activation Functions — All 6 Edges', fontsize=14, fontweight='bold')
-        for ax, (name, (title, color)) in zip(axes.flat, self.edge_meta.items()):
+        fig.suptitle(f'{title_prefix} Activation Functions — All {num_edges} Edges', fontsize=14, fontweight='bold')
+        
+        if num_edges == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes.flat
+            
+        for idx, (name, (title, color)) in enumerate(self.edge_meta.items()):
+            ax = axes_flat[idx]
             edge = self.weights['edges'][name]
             y = self.curves[name]
             ax.plot(self.x_plot, y, color=color, linewidth=2)
@@ -209,6 +294,10 @@ class KanVisualizer:
             ax.set_xlabel('x')
             ax.set_ylabel('φ(x)')
             ax.grid(alpha=0.25)
+            
+        for idx in range(num_edges, len(axes_flat)):
+            axes_flat[idx].set_visible(False)
+            
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_spline_curves.png', bbox_inches='tight')
         plt.show()
@@ -254,16 +343,15 @@ class KanVisualizer:
             ('constant',    lambda x, a:          np.full_like(x, a),    [0.5]),
         ]
 
-        prefix_char = 'l' if self.is_lut else 'w'
-        edge_order = [f'{prefix_char}00', f'{prefix_char}01', f'{prefix_char}10', f'{prefix_char}11', f'{prefix_char}20', f'{prefix_char}21']
-        edge_paths = {
-            f'{prefix_char}00': 'x0 -> h0',
-            f'{prefix_char}01': 'x0 -> h1',
-            f'{prefix_char}10': 'x1 -> h0',
-            f'{prefix_char}11': 'x1 -> h1',
-            f'{prefix_char}20': 'h0 -> out',
-            f'{prefix_char}21': 'h1 -> out'
-        }
+        edge_order = list(self.edge_meta.keys())
+        edge_paths = {}
+        for key in edge_order:
+            norm_key = self.normalize_edge_key(key)
+            layer_num = int(norm_key.split('_')[0][1:])
+            in_node, out_node = self.parsed_edges[norm_key]
+            in_lbl = f"x{in_node}" if layer_num == 1 else f"h{layer_num-1}_{in_node}"
+            out_lbl = "out" if layer_num == len(self.layers) - 1 else f"h{layer_num}_{out_node}"
+            edge_paths[key] = f"{in_lbl} -> {out_lbl}"
 
         analysis = {}
         for edge_name in edge_order:
@@ -308,18 +396,30 @@ class KanVisualizer:
         def smoothness_label(v):
             return 'smooth' if v < 0.01 else 'moderate' if v < 0.05 else 'oscillating'
 
+        # Group edges by layer
+        edges_by_layer = {l: [] for l in range(1, len(self.layers))}
+        for key in edge_order:
+            norm_key = self.normalize_edge_key(key)
+            parts = norm_key.split('_')
+            layer_num = int(parts[0][1:])
+            edges_by_layer[layer_num].append(key)
+
         print('=' * 63)
         title_type = 'LUT' if self.is_lut else 'Spline'
         print(f'  KAN-CPN Symbolic Characterisation — Learned {title_type} Activations')
+        net_str = '-'.join(map(str, self.layers))
         if self.is_lut:
-            print(f"  Network: 2-2-1  |  num_bins={self.num_bins}")
+            print(f"  Network: {net_str}  |  num_bins={self.num_bins}")
         else:
-            print(f"  Network: 2-2-1  |  gridSize={self.weights['grid_size']}  |  order={self.weights['order']}")
+            print(f"  Network: {net_str}  |  gridSize={self.weights['grid_size']}  |  order={self.weights['order']}")
         print('=' * 63 + '\n')
         
-        for layer_edges, title in [ (edge_order[:4], 'LAYER 1 — Input -> Hidden edges'), (edge_order[4:], 'LAYER 2 — Hidden -> Output edges') ]:
+        for layer_num in sorted(edges_by_layer.keys()):
+            in_layer_lbl = "Input" if layer_num == 1 else f"Hidden {layer_num-1}"
+            out_layer_lbl = "Output" if layer_num == len(self.layers) - 1 else f"Hidden {layer_num}"
+            title = f"LAYER {layer_num} — {in_layer_lbl} -> {out_layer_lbl} edges"
             print(f'  {title}\n  ' + '-' * 60)
-            for edge_name in layer_edges:
+            for edge_name in edges_by_layer[layer_num]:
                 meta = analysis[edge_name]
                 best_label = meta['best_label']
                 print(f"  {edge_name}  {edge_paths[edge_name]}")
@@ -327,16 +427,26 @@ class KanVisualizer:
                     print(f"       Best match   : unknown  (R²={meta['best_r2']:.3f})")
                 else:
                     print(f"       Best match   : {best_label}  (R²={meta['best_r2']:.3f})")
-                    if title.startswith('LAYER 2'):
+                    if layer_num == len(self.layers) - 1:
                         print(f"       Parameters   : {self._format_params(best_label, meta['best_fit']['params'])}")
                 print(f"       Shape        : {shape_text(meta)}")
                 print(f"       Smoothness   : {meta['smoothness']:.4f} ({smoothness_label(meta['smoothness'])})")
                 print(f"       Importance   : L2={meta['l2_norm']:.3f}\n")
                 
-        fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharex=True)
+        num_edges = len(edge_order)
+        cols = min(3, num_edges)
+        rows = math.ceil(num_edges / cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 4 * rows), sharex=True)
         title_prefix = 'Learned LUT' if self.is_lut else 'Learned Spline'
         fig.suptitle(f'Symbolic Characterisation of {title_prefix} Activations', fontsize=14, fontweight='bold')
-        for ax, edge_name in zip(axes.flat, edge_order):
+        
+        if num_edges == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes.flat
+            
+        for ax_idx, edge_name in enumerate(edge_order):
+            ax = axes_flat[ax_idx]
             title, color = self.edge_meta[edge_name]
             y = sampled[edge_name]
             meta = analysis[edge_name]
@@ -351,39 +461,56 @@ class KanVisualizer:
             ax.set_xlabel('x')
             ax.set_ylabel('φ(x)')
             ax.grid(alpha=0.25)
+            
+        for ax_idx in range(num_edges, len(axes_flat)):
+            axes_flat[ax_idx].set_visible(False)
+            
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_symbolic_characterisation.png', bbox_inches='tight')
         plt.show()
 
     def plot_spline_overlay(self):
-        fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-        prefix = 'l' if self.is_lut else 'w'
-        styles = {
-            f'{prefix}00': ('steelblue',  '-',  'x₀→h₀'),
-            f'{prefix}01': ('steelblue',  '--', 'x₀→h₁'),
-            f'{prefix}10': ('coral',      '-',  'x₁→h₀'),
-            f'{prefix}11': ('coral',      '--', 'x₁→h₁')
-        }
-        for name, (col, ls, lbl) in styles.items():
-            axes[0].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
-        axes[0].set_title('Layer 1 — Input → Hidden Edges')
-        axes[0].set_xlabel('x')
-        axes[0].set_ylabel('φ(x)')
-        axes[0].legend()
-        axes[0].grid(alpha=0.3)
-
-        styles2 = {
-            f'{prefix}20': ('mediumseagreen', '-',  'h₀→out'),
-            f'{prefix}21': ('seagreen',       '--', 'h₁→out')
-        }
-        for name, (col, ls, lbl) in styles2.items():
-            axes[1].plot(self.x_plot, self.curves[name], color=col, linestyle=ls, label=lbl)
-        axes[1].set_title('Layer 2 — Hidden → Output Edges')
-        axes[1].set_xlabel('x')
-        axes[1].set_ylabel('φ(x)')
-        axes[1].legend()
-        axes[1].grid(alpha=0.3)
-
+        num_transitions = len(self.layers) - 1
+        fig, axes = plt.subplots(1, num_transitions, figsize=(6 * num_transitions, 5), sharey=False)
+        
+        if num_transitions == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes
+            
+        # Group edges by layer
+        edges_by_layer = {l: [] for l in range(1, len(self.layers))}
+        for key in self.edge_meta.keys():
+            norm_key = self.normalize_edge_key(key)
+            parts = norm_key.split('_')
+            layer_num = int(parts[0][1:])
+            edges_by_layer[layer_num].append(key)
+            
+        linestyles = ['-', '--', ':', '-.']
+        
+        for idx in range(num_transitions):
+            layer_num = idx + 1
+            ax = axes_flat[idx]
+            edges = edges_by_layer[layer_num]
+            
+            for e_idx, name in enumerate(edges):
+                title, color = self.edge_meta[name]
+                in_node, out_node = self.parsed_edges[norm_key]
+                in_lbl = f"x{in_node}" if layer_num == 1 else f"h{layer_num-1}_{in_node}"
+                out_lbl = "out" if layer_num == len(self.layers) - 1 else f"h{layer_num}_{out_node}"
+                lbl = f"{in_lbl}→{out_lbl}"
+                
+                ls = linestyles[e_idx % len(linestyles)]
+                ax.plot(self.x_plot, self.curves[name], color=color, linestyle=ls, label=lbl)
+                
+            in_layer_lbl = "Input" if layer_num == 1 else f"Hidden {layer_num-1}"
+            out_layer_lbl = "Output" if layer_num == len(self.layers) - 1 else f"Hidden {layer_num}"
+            ax.set_title(f"Layer {layer_num} — {in_layer_lbl} → {out_layer_lbl} Edges")
+            ax.set_xlabel('x')
+            ax.set_ylabel('φ(x)')
+            ax.legend()
+            ax.grid(alpha=0.3)
+            
         title_prefix = 'Learned LUT' if self.is_lut else 'Learned Spline'
         plt.suptitle(f'{title_prefix} Activations Overlaid by Layer', fontsize=13, fontweight='bold')
         plt.tight_layout()
@@ -391,10 +518,20 @@ class KanVisualizer:
         plt.show()
 
     def plot_weight_bars(self):
-        fig, axes = plt.subplots(2, 3, figsize=(14, 8), sharey=False)
+        num_edges = len(self.edge_meta)
+        cols = min(3, num_edges)
+        rows = math.ceil(num_edges / cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(5 * cols, 4 * rows), sharey=False)
         title_prefix = 'Learned LUT Bins' if self.is_lut else 'Learned Basis Weight Vectors'
-        fig.suptitle(f'{title_prefix} — All 6 Edges', fontsize=14, fontweight='bold')
-        for ax, (name, (title, color)) in zip(axes.flat, self.edge_meta.items()):
+        fig.suptitle(f'{title_prefix} — All {num_edges} Edges', fontsize=14, fontweight='bold')
+        
+        if num_edges == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes.flat
+            
+        for idx, (name, (title, color)) in enumerate(self.edge_meta.items()):
+            ax = axes_flat[idx]
             w_vals = self.weights['edges'][name]['lut'] if self.is_lut else self.weights['edges'][name]['weights']
             indices = range(len(w_vals))
             ax.bar(indices, w_vals, color=color, alpha=0.8, edgecolor='white', linewidth=0.5)
@@ -403,99 +540,179 @@ class KanVisualizer:
             ax.set_ylabel('Value' if self.is_lut else 'wᵢ')
             ax.grid(axis='y', alpha=0.3)
             if self.is_lut:
-                ax.set_xticks(list(indices)[::len(w_vals)//5])
+                ax.set_xticks(list(indices)[::max(1, len(w_vals)//5)])
             else:
                 ax.set_xticks(list(indices)[::4])
+                
+        for idx in range(num_edges, len(axes_flat)):
+            axes_flat[idx].set_visible(False)
+            
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_weight_bars.png', bbox_inches='tight')
         plt.show()
 
     def plot_layer1_edge_weights(self):
-        prefix = 'l' if self.is_lut else 'w'
-        first_edge_key = list(self.weights['edges'].keys())[0]
-        weights_per_edge = len(self.weights['edges'][first_edge_key]['lut'] if self.is_lut else self.weights['edges'][first_edge_key]['weights'])
-        layer1_edge_order = [f'{prefix}00', f'{prefix}01', f'{prefix}10', f'{prefix}11']
-        layer1_edge_labels = {f'{prefix}00': 'X0 -> H0', f'{prefix}01': 'X0 -> H1', f'{prefix}10': 'X1 -> H0', f'{prefix}11': 'X1 -> H1'}
-        layer1_edge_colors = {f'{prefix}00': 'steelblue', f'{prefix}01': 'deepskyblue', f'{prefix}10': 'coral', f'{prefix}11': 'tomato'}
-        flattened_layer1_weights = []
-        for edge_name in layer1_edge_order:
-            flattened_layer1_weights.extend(self.weights['edges'][edge_name]['lut'] if self.is_lut else self.weights['edges'][edge_name]['weights'])
-        flattened_layer1_weights = np.array(flattened_layer1_weights)
-        
-        fig, axes = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey=False)
+        # Find all edges belonging to Layer 1
+        layer1_edges = []
+        for key in self.edge_meta.keys():
+            norm_key = self.normalize_edge_key(key)
+            if norm_key.startswith('L1_'):
+                layer1_edges.append(key)
+                
+        num_l1 = len(layer1_edges)
+        if num_l1 == 0:
+            print("No Layer 1 edges found, skipping Layer 1 weights plot.")
+            return
+            
+        cols = min(2, num_l1)
+        rows = math.ceil(num_l1 / cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(6 * cols, 4 * rows), sharex=True, sharey=False)
         title_prefix = 'Dedicated Layer 1 LUT Values' if self.is_lut else 'Dedicated Layer 1 B-Spline Transition Weights'
         fig.suptitle(title_prefix, fontsize=14, fontweight='bold')
-        for ax, edge_name, start_idx in zip(axes.flat, layer1_edge_order, range(0, len(flattened_layer1_weights), weights_per_edge)):
-            edge_slice = flattened_layer1_weights[start_idx:start_idx + weights_per_edge]
-            control_idx = np.arange(weights_per_edge)
+        
+        if num_l1 == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes.flat
+            
+        for idx, edge_name in enumerate(layer1_edges):
+            ax = axes_flat[idx]
+            w_vals = self.weights['edges'][edge_name]['lut'] if self.is_lut else self.weights['edges'][edge_name]['weights']
+            control_idx = np.arange(len(w_vals))
+            title, color = self.edge_meta[edge_name]
+            
             marker_val = None if self.is_lut else 'o'
             markersize_val = 0 if self.is_lut else 4.5
-            ax.plot(control_idx, edge_slice, color=layer1_edge_colors[edge_name], marker=marker_val, markersize=markersize_val, linewidth=2)
-            label_suffix = f"({weights_per_edge} Bins)" if self.is_lut else f"({weights_per_edge} Control Weights)"
-            ax.set_title(f"Transition {layer1_edge_labels[edge_name]} {label_suffix}")
+            ax.plot(control_idx, w_vals, color=color, marker=marker_val, markersize=markersize_val, linewidth=2)
+            label_suffix = f"({len(w_vals)} Bins)" if self.is_lut else f"({len(w_vals)} Control Weights)"
+            ax.set_title(f"{title} {label_suffix}")
             ax.set_xlabel('Bin index' if self.is_lut else 'Control weight index')
             ax.set_ylabel('Value' if self.is_lut else 'Weight value')
             if not self.is_lut:
                 ax.set_xticks(control_idx)
             ax.grid(alpha=0.3)
+            
+        for idx in range(num_l1, len(axes_flat)):
+            axes_flat[idx].set_visible(False)
+            
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_layer1_edge_weights.png', bbox_inches='tight')
         plt.show()
 
     def plot_weight_heatmap(self):
         edge_names = list(self.weights['edges'].keys())
-        weight_matrix = np.array([self.weights['edges'][n]['lut'] if self.is_lut else self.weights['edges'][n]['weights'] for n in edge_names])
+        # Find maximum length to handle asymmetric grid sizes/bins
+        max_len = max(len(self.weights['edges'][n]['lut'] if self.is_lut else self.weights['edges'][n]['weights']) for n in edge_names)
+        
+        padded_rows = []
+        for n in edge_names:
+            w = self.weights['edges'][n]['lut'] if self.is_lut else self.weights['edges'][n]['weights']
+            padded = list(w) + [np.nan] * (max_len - len(w))
+            padded_rows.append(padded)
+            
+        weight_matrix = np.array(padded_rows)
+        
         fig, ax = plt.subplots(figsize=(10, 5))
         im = ax.imshow(weight_matrix, aspect='auto', cmap='RdYlGn', interpolation='nearest')
         fig.colorbar(im, ax=ax, label='Value' if self.is_lut else 'Weight value')
         ax.set_yticks(range(len(edge_names))); ax.set_yticklabels(edge_names)
         ax.set_xlabel('Bin index i' if self.is_lut else 'Basis index i')
-        title_suffix = 'LUT Heat Map — All 6 Edges' if self.is_lut else 'Weight Heat Map — All 6 Edges'
+        title_suffix = f'LUT Heat Map — All {len(edge_names)} Edges' if self.is_lut else f'Weight Heat Map — All {len(edge_names)} Edges'
         ax.set_title(f'Learned {title_suffix}')
         if not self.is_lut:
             for r in range(weight_matrix.shape[0]):
                 for c in range(weight_matrix.shape[1]):
-                    ax.text(c, r, f'{weight_matrix[r, c]:.2f}', ha='center', va='center', fontsize=5.5, color='black')
+                    val = weight_matrix[r, c]
+                    if not np.isnan(val):
+                        ax.text(c, r, f'{val:.2f}', ha='center', va='center', fontsize=5.5, color='black')
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_weight_heatmap.png', bbox_inches='tight')
         plt.show()
 
     def plot_architecture(self):
         fig, ax = plt.subplots(figsize=(10, 6))
-        ax.set_xlim(-0.5, 3.5); ax.set_ylim(-0.5, 3.5); ax.axis('off')
-        ax.set_title('KAN-CPN Network Architecture (2-2-1)', fontsize=13, fontweight='bold', pad=15)
-        node_pos = {'x0': (0.0, 2.8), 'x1': (0.0, 0.7), 'h0': (1.5, 2.8), 'h1': (1.5, 0.7), 'out': (3.0, 1.75)}
-        node_color = {'x0': 'steelblue', 'x1': 'steelblue', 'h0': 'coral', 'h1': 'coral', 'out': 'seagreen'}
-        node_label = {'x0': 'x₀\n(input 0)', 'x1': 'x₁\n(input 1)', 'h0': 'h₀\n(hidden)', 'h1': 'h₁\n(hidden)', 'out': 'out\n(output)'}
+        ax.set_xlim(-0.5, len(self.layers) * 1.5 - 1.0); ax.set_ylim(-0.5, 3.5); ax.axis('off')
+        net_str = '-'.join(map(str, self.layers))
+        ax.set_title(f'KAN-CPN Network Architecture ({net_str})', fontsize=13, fontweight='bold', pad=15)
+        
+        node_pos = {}
+        node_color = {}
+        node_label = {}
+        
+        for l, size in enumerate(self.layers):
+            x = l * 1.5
+            if size == 1:
+                y_coords = [1.75]
+            else:
+                y_coords = np.linspace(2.8, 0.7, size)
+                
+            for node_idx in range(size):
+                if l == 0:
+                    name = f"x{node_idx}"
+                    lbl = f"x_{node_idx}\n(input {node_idx})"
+                    col = 'steelblue'
+                elif l == len(self.layers) - 1:
+                    name = f"out{node_idx}" if size > 1 else "out"
+                    lbl = f"out_{node_idx}\n(output)" if size > 1 else "out\n(output)"
+                    col = 'seagreen'
+                else:
+                    name = f"h{l-1}_{node_idx}"
+                    lbl = f"h{l-1}_{node_idx}\n(hidden)"
+                    col = 'coral'
+                    
+                node_pos[name] = (x, y_coords[node_idx])
+                node_color[name] = col
+                node_label[name] = lbl
+
         for name, (px, py) in node_pos.items():
             circle = plt.Circle((px, py), 0.25, color=node_color[name], zorder=5, alpha=0.9)
             ax.add_patch(circle)
             ax.text(px, py, node_label[name], ha='center', va='center', fontsize=8, color='white', fontweight='bold', zorder=6)
-        prefix = 'l' if self.is_lut else 'w'
-        edges_def = [
-            ('x0', 'h0', f'{prefix}00', (0.05, 0.15)),
-            ('x0', 'h1', f'{prefix}01', (0.05, -0.15)),
-            ('x1', 'h0', f'{prefix}10', (0.05, 0.15)),
-            ('x1', 'h1', f'{prefix}11', (0.05, -0.15)),
-            ('h0', 'out', f'{prefix}20', (0.05, 0.15)),
-            ('h1', 'out', f'{prefix}21', (0.05, -0.15))
-        ]
-        layer_colors = {
-            f'{prefix}00': 'steelblue',
-            f'{prefix}01': 'deepskyblue',
-            f'{prefix}10': 'coral',
-            f'{prefix}11': 'tomato',
-            f'{prefix}20': 'mediumseagreen',
-            f'{prefix}21': 'seagreen'
-        }
-        for frm, to, wkey, (dx, dy) in edges_def:
+
+        edges_def = []
+        for key in self.edge_meta.keys():
+            norm_key = self.normalize_edge_key(key)
+            parts = norm_key.split('_')
+            layer_num = int(parts[0][1:])
+            in_node, out_node = self.parsed_edges[norm_key]
+            
+            if layer_num - 1 == 0:
+                frm = f"x{in_node}"
+            else:
+                frm = f"h{layer_num-2}_{in_node}"
+                
+            if layer_num == len(self.layers) - 1:
+                dst = f"out{out_node}" if self.layers[-1] > 1 else "out"
+            else:
+                dst = f"h{layer_num-1}_{out_node}"
+                
+            edges_def.append((frm, dst, key))
+
+        for frm, to, wkey in edges_def:
             x0, y0 = node_pos[frm]; x1, y1 = node_pos[to]
-            ax.annotate('', xy=(x1 - 0.25, y1), xytext=(x0 + 0.25, y0), arrowprops=dict(arrowstyle='->', color=layer_colors[wkey], lw=1.8, connectionstyle='arc3,rad=0.05'))
+            title, color = self.edge_meta[wkey]
+            ax.annotate('', xy=(x1 - 0.25, y1), xytext=(x0 + 0.25, y0), 
+                        arrowprops=dict(arrowstyle='->', color=color, lw=1.8, connectionstyle='arc3,rad=0.05'))
             wx = self.weights['edges'][wkey]['lut'] if self.is_lut else self.weights['edges'][wkey]['weights']
             mx, mn = max(wx), min(wx)
-            ax.text((x0 + x1) / 2 + dx, (y0 + y1) / 2 + dy, f'{wkey}\n[{mn:.2f}…{mx:.2f}]', ha='center', va='center', fontsize=7, color=layer_colors[wkey], bbox=dict(boxstyle='round,pad=0.2', fc='white', alpha=0.7, ec='none'))
-        for lbl, x in [('Inputs', 0.0), ('Hidden', 1.5), ('Output', 3.0)]:
+            dx = 0.05
+            norm_wkey = self.normalize_edge_key(wkey)
+            in_node_w, out_node_w = self.parsed_edges[norm_wkey]
+            dy = 0.15 if in_node_w % 2 == 0 else -0.15
+            ax.text((x0 + x1) / 2 + dx, (y0 + y1) / 2 + dy, f'{wkey}\n[{mn:.2f}…{mx:.2f}]', 
+                    ha='center', va='center', fontsize=7, color=color, 
+                    bbox=dict(boxstyle='round,pad=0.2', fc='white', alpha=0.7, ec='none'))
+
+        for l, size in enumerate(self.layers):
+            x = l * 1.5
+            if l == 0:
+                lbl = 'Inputs'
+            elif l == len(self.layers) - 1:
+                lbl = 'Output'
+            else:
+                lbl = f'Hidden {l}'
             ax.text(x, 3.35, lbl, ha='center', fontsize=10, color='grey', style='italic')
+
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_architecture.png', bbox_inches='tight')
         plt.show()
@@ -523,21 +740,46 @@ class KanVisualizer:
         except ImportError:
             pass
 
-    def _kan_predict(self, x0, x1):
-        if self.is_lut:
-            def lf(x_val, edge_name):
-                edge = self.weights['edges'][edge_name]
-                return evaluate_lut([x_val], edge['lut'], edge['min_x'], edge['max_x'], self.num_bins)[0]
-            h0 = lf(x0, 'l00') + lf(x1, 'l10')
-            h1 = lf(x0, 'l01') + lf(x1, 'l11')
-            return lf(h0, 'l20') + lf(h1, 'l21')
-        else:
-            def sf(x_val, edge_name):
-                edge = self.weights['edges'][edge_name]
-                return evaluate_spline([x_val], edge['weights'], edge['grid'], self.order)[0]
-            h0 = sf(x0, 'w00') + sf(x1, 'w10')
-            h1 = sf(x0, 'w01') + sf(x1, 'w11')
-            return sf(h0, 'w20') + sf(h1, 'w21')
+    def _kan_predict(self, *x_args):
+        current_activations = list(x_args)
+        
+        for l in range(len(self.layers) - 1):
+            in_dim = self.layers[l]
+            out_dim = self.layers[l+1]
+            next_activations = [0.0] * out_dim
+            
+            for j in range(out_dim):
+                sum_val = 0.0
+                for i in range(in_dim):
+                    norm_key = f"L{l+1}_{i}{j}"
+                    original_key = self.edge_map.get(norm_key)
+                    if original_key is None:
+                        # Try prefix prefix_char
+                        prefix = 'l' if self.is_lut else 'w'
+                        # Legacy fallback
+                        if len(self.layers) == 3 and self.layers[0] == 2 and self.layers[1] == 2 and self.layers[2] == 1:
+                            legacy_map = {
+                                "L1_00": f"{prefix}00",
+                                "L1_01": f"{prefix}01",
+                                "L1_10": f"{prefix}10",
+                                "L1_11": f"{prefix}11",
+                                "L2_00": f"{prefix}20",
+                                "L2_10": f"{prefix}21",
+                            }
+                            original_key = legacy_map.get(norm_key)
+                            
+                    if original_key is not None:
+                        edge = self.weights['edges'][original_key]
+                        x_val = current_activations[i]
+                        if self.is_lut:
+                            phi = evaluate_lut([x_val], edge['lut'], edge['min_x'], edge['max_x'], self.num_bins)[0]
+                        else:
+                            phi = evaluate_spline([x_val], edge['weights'], edge['grid'], self.order)[0]
+                        sum_val += phi
+                next_activations[j] = sum_val
+            current_activations = next_activations
+            
+        return current_activations[0]
 
     def plot_pred_vs_true(self):
         train_pred_path = self.results_dir / f'{self.prefix}train_predictions.csv'
@@ -555,9 +797,14 @@ class KanVisualizer:
                 return
             print(f'Calculating training predictions from raw data {data_path.name}...')
             data_df = pd.read_csv(data_path, header=None)
-            x0_col, x1_col, y_col = data_df.iloc[:, 0], data_df.iloc[:, 1], data_df.iloc[:, 2]
-            y_pred_train = [self._kan_predict(x0, x1) for x0, x1 in zip(x0_col, x1_col)]
-            y_true_train = y_col.values
+            
+            inputs_cols = [data_df.iloc[:, i].values for i in range(self.layers[0])]
+            y_col = data_df.iloc[:, self.layers[0]].values
+            y_pred_train = []
+            for row_idx in range(len(data_df)):
+                row_inputs = [col[row_idx] for col in inputs_cols]
+                y_pred_train.append(self._kan_predict(*row_inputs))
+            y_true_train = y_col
             
         residuals_train = np.array(y_pred_train) - y_true_train
         print(f'Reconstructed MSE on training set: {np.mean(residuals_train**2):.6f}')
@@ -623,32 +870,31 @@ class KanVisualizer:
         if has_test_pred:
             test_df = pd.read_csv(test_pred_path)
             
-        fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+        num_inputs = self.layers[0]
+        fig, axes = plt.subplots(1, num_inputs, figsize=(7 * num_inputs, 6))
         
-        # Plot for x0
-        axes[0].scatter(train_df['x0'], train_df['y_actual'], s=8, color='steelblue', alpha=0.3, label='Train Actual')
-        axes[0].scatter(train_df['x0'], train_df['y_predicted'], s=8, color='deepskyblue', alpha=0.3, label='Train Predicted', marker='x')
-        if has_test_pred:
-            axes[0].scatter(test_df['x0'], test_df['y_actual'], s=12, color='tomato', alpha=0.5, label='Test Actual', marker='o')
-            axes[0].scatter(test_df['x0'], test_df['y_predicted'], s=12, color='darkorange', alpha=0.6, label='Test Predicted', marker='x')
-        axes[0].set_xlabel('Input x₀')
-        axes[0].set_ylabel('Target y')
-        axes[0].set_title('Predictions vs x₀')
-        axes[0].legend()
-        axes[0].grid(alpha=0.3)
-        
-        # Plot for x1
-        axes[1].scatter(train_df['x1'], train_df['y_actual'], s=8, color='steelblue', alpha=0.3, label='Train Actual')
-        axes[1].scatter(train_df['x1'], train_df['y_predicted'], s=8, color='deepskyblue', alpha=0.3, label='Train Predicted', marker='x')
-        if has_test_pred:
-            axes[1].scatter(test_df['x1'], test_df['y_actual'], s=12, color='tomato', alpha=0.5, label='Test Actual', marker='o')
-            axes[1].scatter(test_df['x1'], test_df['y_predicted'], s=12, color='darkorange', alpha=0.6, label='Test Predicted', marker='x')
-        axes[1].set_xlabel('Input x₁')
-        axes[1].set_ylabel('Target y')
-        axes[1].set_title('Predictions vs x₁')
-        axes[1].legend()
-        axes[1].grid(alpha=0.3)
-        
+        if num_inputs == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes
+            
+        for i in range(num_inputs):
+            ax = axes_flat[i]
+            feature_col = f'x{i}'
+            if feature_col not in train_df.columns:
+                feature_col = train_df.columns[i]
+                
+            ax.scatter(train_df[feature_col], train_df['y_actual'], s=8, color='steelblue', alpha=0.3, label='Train Actual')
+            ax.scatter(train_df[feature_col], train_df['y_predicted'], s=8, color='deepskyblue', alpha=0.3, label='Train Predicted', marker='x')
+            if has_test_pred:
+                ax.scatter(test_df[feature_col], test_df['y_actual'], s=12, color='tomato', alpha=0.5, label='Test Actual', marker='o')
+                ax.scatter(test_df[feature_col], test_df['y_predicted'], s=12, color='darkorange', alpha=0.6, label='Test Predicted', marker='x')
+            ax.set_xlabel(f'Input {feature_col}')
+            ax.set_ylabel('Target y')
+            ax.set_title(f'Predictions vs {feature_col}')
+            ax.legend()
+            ax.grid(alpha=0.3)
+            
         plt.suptitle('KAN Predictions and Actuals across Input Space', fontsize=13, fontweight='bold')
         plt.tight_layout()
         plt.savefig(self.results_dir / f'{self.prefix}plot_predictions_by_feature.png', bbox_inches='tight')
@@ -738,17 +984,14 @@ class KanVisualizer:
 
         fig, ax = plt.subplots(figsize=(10, 6))
         
-        # Scatter points
         ax.scatter(mean_train, diff_train, s=8, color='steelblue', alpha=0.4, label='Train')
         if has_test:
             ax.scatter(mean_test, diff_test, s=12, color='tomato', alpha=0.6, marker='x', label='Test')
             
-        # Draw mean diff and limits of agreement for Train
         ax.axhline(bias_train, color='darkblue', linestyle='-', linewidth=1.5)
         ax.axhline(bias_train + 1.96 * std_train, color='red', linestyle='--', linewidth=1.2)
         ax.axhline(bias_train - 1.96 * std_train, color='red', linestyle='--', linewidth=1.2)
         
-        # Annotations for limits of agreement (placed inside the plot area, aligned right)
         xlim = ax.get_xlim()
         text_x = xlim[0] + (xlim[1] - xlim[0]) * 0.98
         ax.text(text_x, bias_train, f'Mean Bias: {bias_train:.4f}', va='bottom', ha='right', color='darkblue', fontsize=9, fontweight='bold')
@@ -768,6 +1011,9 @@ class KanVisualizer:
     def plot_surface_2d(self):
         if self.target_func is None:
             print("Target function not provided. Skipping 2D Prediction Surface plot.")
+            return
+        if self.layers[0] != 2:
+            print(f"2D Surface plot requires exactly 2 inputs, but network has {self.layers[0]}. Skipping.")
             return
         N = 60
         x0_range = np.linspace(0.0, 1.0, N)

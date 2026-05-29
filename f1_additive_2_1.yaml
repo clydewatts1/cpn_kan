@@ -4,8 +4,11 @@ blueprint:
   version: "1.0"
   mode: "bspline"
 
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
-  layers: [2, 2, 1]
+  layers: [2, 1, 1]
 
 splines:
   grid_size: 5

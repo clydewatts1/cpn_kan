@@ -13,6 +13,22 @@ type BlueprintConfig struct {
 	Description string `yaml:"description"`
 	Version     string `yaml:"version"`
 	Mode        string `yaml:"mode"` // Toggle between "bspline" and "lut"
+
+	// InitStrategy selects how weights are initialised before training begins.
+	// Valid values are:
+	//   "identity"      (default) — Greville abscissae for B-spline; linear ramp for LUT.
+	//                              The network starts as phi(x) ≈ x, a clean warm-start.
+	//   "zero"          — All weights set to zero. Fully symmetric starting point.
+	//   "random_uniform"— Weights drawn uniformly from [minX, maxX]. High variance start.
+	//   "random_normal" — Weights drawn from N(0, sigma) where sigma = domain_span / 4.
+	//   "small_noise"   — Identity init plus small additive noise (5% of domain span).
+	//                     Breaks symmetry while preserving the linear warm-start.
+	InitStrategy string `yaml:"init_strategy"`
+
+	// InitSeed sets the random number generator seed for reproducibility.
+	// A value of 0 (the default) means non-deterministic (seeded from the clock).
+	// Any non-zero value produces a deterministic, reproducible initialisation.
+	InitSeed int64 `yaml:"init_seed"`
 }
 
 type NetworkConfig struct {
@@ -96,6 +112,7 @@ type EdgeOverrideConfig struct {
 	LutBins      *int     `yaml:"lut_bins"`
 	LutMinX      *float64 `yaml:"lut_min_x"`
 	LutMaxX      *float64 `yaml:"lut_max_x"`
+	InitStrategy *string  `yaml:"init_strategy"`
 }
 
 // ResolvedEdgeConfig is the fully merged runtime config for one edge.
@@ -109,6 +126,7 @@ type ResolvedEdgeConfig struct {
 	LutBins      int
 	LutMinX      *float64
 	LutMaxX      *float64
+	InitStrategy string
 	EdgeID       string
 }
 
@@ -131,6 +149,7 @@ func ResolveEdge(cfg *Config, edgeID string) ResolvedEdgeConfig {
 		MaxGridSize:  cfg.Splines.MaxGridSize,
 		MinGridSize:  cfg.Splines.MinGridSize,
 		LearningRate: cfg.Training.LearningRate,
+		InitStrategy: cfg.Blueprint.InitStrategy,
 		EdgeID:       edgeID,
 	}
 
@@ -158,6 +177,9 @@ func ResolveEdge(cfg *Config, edgeID string) ResolvedEdgeConfig {
 		}
 		if override.LutMaxX != nil {
 			resolved.LutMaxX = override.LutMaxX
+		}
+		if override.InitStrategy != nil {
+			resolved.InitStrategy = *override.InitStrategy
 		}
 	}
 
@@ -208,6 +230,48 @@ func validateConfig(cfg *Config) error {
 	}
 	if cfg.Blueprint.Mode != "bspline" && cfg.Blueprint.Mode != "lut" {
 		return fmt.Errorf("blueprint.mode must be 'bspline' or 'lut', got %q", cfg.Blueprint.Mode)
+	}
+
+	// Default to "identity" if no strategy is specified — this preserves backward-compatibility
+	// with all existing YAML configs that predate this feature.
+	if cfg.Blueprint.InitStrategy == "" {
+		cfg.Blueprint.InitStrategy = "identity"
+	}
+	validStrategies := map[string]bool{
+		"identity":       true,
+		"zero":           true,
+		"random_uniform": true,
+		"random_normal":  true,
+		"small_noise":    true,
+		"greville_x2":    true,
+		"greville_sin":   true,
+		"greville_log":   true,
+		"orthogonal":     true,
+	}
+	if !validStrategies[cfg.Blueprint.InitStrategy] {
+		return fmt.Errorf("blueprint.init_strategy %q is not valid; choose one of: identity, zero, random_uniform, random_normal, small_noise, greville_x2, greville_sin, greville_log, orthogonal",
+			cfg.Blueprint.InitStrategy)
+	}
+
+	// If orthogonal strategy is used, it applies to all edges.
+	// We do not allow mixing orthogonal with per-edge overrides because orthogonalisation
+	// operates on sets of sibling edges and overriding some edges breaks the orthogonality.
+	if cfg.Blueprint.InitStrategy == "orthogonal" {
+		for edgeID, override := range cfg.Edges {
+			if override.InitStrategy != nil {
+				return fmt.Errorf("blueprint.init_strategy 'orthogonal' cannot be combined with per-edge init_strategy overrides (found on edge %s)", edgeID)
+			}
+		}
+	}
+
+	// Validate per-edge init strategies if they are set
+	for edgeID, override := range cfg.Edges {
+		if override.InitStrategy != nil && !validStrategies[*override.InitStrategy] {
+			return fmt.Errorf("edges.%s.init_strategy %q is not valid", edgeID, *override.InitStrategy)
+		}
+		if override.InitStrategy != nil && *override.InitStrategy == "orthogonal" {
+			return fmt.Errorf("edges.%s.init_strategy cannot be 'orthogonal'. Orthogonal initialisation must be applied globally at the blueprint level", edgeID)
+		}
 	}
 
 	if len(cfg.Network.Layers) < 2 {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,6 +45,15 @@ func printStartupBanner(cfg *Config, configPath, outputPrefix string) {
 	}
 	fmt.Printf("║  Training    : lr=%.4f  maxCycles=%d  minCycles=%d\n",
 		cfg.Training.LearningRate, cfg.Training.MaxCycles, cfg.Training.MinCycles)
+	// Display the weight initialisation strategy. If a non-zero seed is set, show it so
+	// the user knows this run is reproducible. 0 means "seeded from the clock" (random).
+	if cfg.Blueprint.InitSeed != 0 {
+		fmt.Printf("║  Init        : strategy=%s  seed=%d\n",
+			cfg.Blueprint.InitStrategy, cfg.Blueprint.InitSeed)
+	} else {
+		fmt.Printf("║  Init        : strategy=%s  seed=<random>\n",
+			cfg.Blueprint.InitStrategy)
+	}
 	fmt.Printf("║  Data        : %s / %s\n", cfg.Data.Train, cfg.Data.Test)
 	fmt.Printf("║  Output      : %s\n", outputPattern)
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
@@ -60,26 +70,26 @@ func printResolvedEdgeConfigs(cfg *Config, edges []ResolvedEdgeConfig) {
 	if cfg.Blueprint.Mode == "lut" {
 		// In LUT mode, GridSize and Order are B-spline concepts that don't apply.
 		// The meaningful capacity parameter is LutBins — the number of discrete memory slots.
-		fmt.Println("[Edge Config]  EdgeID   LutBins  LR")
-		fmt.Println("[Edge Config]  ------   -------  ----------")
+		fmt.Println("[Edge Config]  EdgeID   LutBins  LR        InitStrategy")
+		fmt.Println("[Edge Config]  ------   -------  ----------  -------------")
 		for _, e := range edges {
 			marker := ""
 			if isOverridden(cfg, e.EdgeID) {
 				marker = " *"
 			}
-			fmt.Printf("[Edge Config]  %-6s   %-7d  %.6f%s\n",
-				e.EdgeID, e.LutBins, e.LearningRate, marker)
+			fmt.Printf("[Edge Config]  %-6s   %-7d  %.6f  %-13s%s\n",
+				e.EdgeID, e.LutBins, e.LearningRate, e.InitStrategy, marker)
 		}
 	} else {
-		fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR")
-		fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------")
+		fmt.Println("[Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR        InitStrategy")
+		fmt.Println("[Edge Config]  ------   --------  -----  -------  ----------  -------------")
 		for _, e := range edges {
 			marker := ""
 			if isOverridden(cfg, e.EdgeID) {
 				marker = " *"
 			}
-			fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f%s\n",
-				e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, marker)
+			fmt.Printf("[Edge Config]  %-6s   %-8d  %-5d  %-7d  %.6f  %-13s%s\n",
+				e.EdgeID, e.GridSize, e.Order, e.MaxGridSize, e.LearningRate, e.InitStrategy, marker)
 		}
 	}
 	fmt.Println("[Edge Config]  * = overridden from default")
@@ -293,6 +303,19 @@ func main() {
 	// This replaces hardcoded domain bounds and allows proper B-spline support on arbitrary shapes.
 	domains := estimateNodeDomains(rows, cfg.Network.Layers)
 
+	// Educational Comment for Beginner Go Programmers:
+	// We create a seeded random number generator (*rand.Rand) to drive the weight initialisation.
+	// Using a shared generator (rather than calling rand.Float64() which uses a global, goroutine-
+	// unsafe generator) makes the init sequence reproducible when a fixed seed is set.
+	//
+	// If the user sets init_seed to 0 (the default), we seed from the current nanosecond clock,
+	// producing a different (non-deterministic) sequence every run.
+	initSeed := cfg.Blueprint.InitSeed
+	if initSeed == 0 {
+		initSeed = time.Now().UnixNano()
+	}
+	initRng := rand.New(rand.NewSource(initSeed))
+
 	initialW := make(map[string]*SplineWeights)
 	initialLut := make(map[string]*LutWeights)
 
@@ -307,8 +330,9 @@ func main() {
 		if edge.LutMaxX != nil {
 			maxX = *edge.LutMaxX
 		}
-		// Default to 12 bits precision for integer quantization scale shift
-		return NewLutWeights(bins, minX, maxX, 12)
+		// Route through the strategy-aware factory. The same shared RNG (initRng) is used
+		// for every edge, so the sequence is fully reproducible for a given seed.
+		return NewLutWeightsWithStrategy(bins, minX, maxX, 12, edge.InitStrategy, initRng)
 	}
 
 	for l := 0; l < len(cfg.Network.Layers)-1; l++ {
@@ -331,15 +355,55 @@ func main() {
 				maxX = maxX + margin
 
 				// Educational Comment for Beginner Go Programmers:
-				// NewSplineWeights returns a struct value (SplineWeights).
+				// NewSplineWeightsWithStrategy returns a struct value (SplineWeights).
 				// We assign its address (&sw) to initialW[edgeID] because our map stores pointers (*SplineWeights)
 				// to avoid copying struct fields when passing them around.
 				// Go's compiler automatically does "escape analysis" here, promoting sw to the heap
 				// so its pointer remains valid even after the loop iteration finishes.
-				sw := NewSplineWeights(edgeConf.GridSize, edgeConf.Order, minX, maxX)
+				sw := NewSplineWeightsWithStrategy(edgeConf.GridSize, edgeConf.Order, minX, maxX, edgeConf.InitStrategy, initRng)
 				initialW[edgeID] = &sw
 				initialLut[edgeID] = buildLut(edgeConf, minX, maxX)
 			}
+		}
+	}
+
+	// Strategy 3: Orthogonal Init (Global Pass)
+	// If the blueprint requested orthogonal initialisation, we perform a second pass
+	// over the initialised weights to apply Gram-Schmidt orthogonalisation across
+	// sibling edges (edges feeding into the same output node j).
+	if cfg.Blueprint.InitStrategy == "orthogonal" {
+		if cfg.Blueprint.Mode == "lut" {
+			logf("[Warning] Orthogonal initialisation requested, but mode is 'lut'. Gram-Schmidt is lossy on int32 quantised vectors. Falling back to identity.\n")
+		} else {
+			for l := 0; l < len(cfg.Network.Layers)-1; l++ {
+				inDim := cfg.Network.Layers[l]
+				outDim := cfg.Network.Layers[l+1]
+				for j := 0; j < outDim; j++ {
+					// Collect sibling edges
+					var siblings []*SplineWeights
+					for i := 0; i < inDim; i++ {
+						edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
+						siblings = append(siblings, initialW[edgeID])
+					}
+					
+					if len(siblings) > 1 {
+						// Extract weight vectors
+						var vecs [][]float64
+						for _, sw := range siblings {
+							vecs = append(vecs, sw.Weights)
+						}
+						
+						// Orthogonalise
+						orthoVecs := GramSchmidtOrthogonalize(vecs)
+						
+						// Write back
+						for i, sw := range siblings {
+							copy(sw.Weights, orthoVecs[i])
+						}
+					}
+				}
+			}
+			logf("[Init] Applied Gram-Schmidt orthogonalisation to sibling edges.\n")
 		}
 	}
 

@@ -1,0 +1,48 @@
+blueprint:
+  name: f3_quadratic_random_uniform
+  description: "KAN-CPN benchmark config for f3 quadratic (2->1)"
+  version: "1.0"
+  mode: "bspline"
+  # Available init_strategy options:
+  # identity, zero, random_uniform, random_normal, small_noise, 
+  # greville_x2, greville_sin, greville_log, orthogonal
+  init_strategy: "random_uniform"
+  init_seed: 42
+
+network:
+  layers: [2, 2, 1]
+
+splines:
+  grid_size: 7
+  order: 3
+  max_grid_size: 7
+  min_grid_size: 7
+  lr_scale_on_extend: 0.5
+  reduce_threshold: 0.20
+  grid_cooldown_cycles: 5
+
+training:
+  learning_rate: 0.001
+  max_cycles: 500
+  min_cycles: 50
+  convergence_eps: 0.0001
+  batch_size: 256
+
+data:
+  train: data/data_f3_quadratic_2_1_train.csv
+  test: data/data_f3_quadratic_2_1_test.csv
+  normalise: false
+
+output:
+  results_dir: notebooks\comparison_weight_init\results
+  save_weights: true
+  save_history: true
+  save_test: true
+  save_train: true
+  prefix: default
+
+supervisor:
+  enabled: false
+  lr_min: 0.00001
+  lr_max: 0.01
+  window_size: 5

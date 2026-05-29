@@ -4,8 +4,12 @@ blueprint:
   description: "KAN-CPN benchmark config for f3 quadratic (2->1)"
   version: "1.0"
 
+
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
-  layers: [2, 2, 1]
+  layers: [2, 3, 1]
 
 splines:
   grid_size: 5
@@ -17,10 +21,10 @@ splines:
   grid_cooldown_cycles: 5
 
 training:
-  learning_rate: 0.0003
+  learning_rate: 0.0001
   max_cycles: 100
-  min_cycles: 5
-  convergence_eps: 0.01
+  min_cycles: 20
+  convergence_eps: 0.001
   batch_size: 20
 
 data:

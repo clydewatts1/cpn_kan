@@ -4,8 +4,11 @@ blueprint:
   description: "KAN-CPN benchmark config for f1 additive (2->1)"
   version: "1.0"
 
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
-  layers: [2, 2, 1]
+  layers: [2, 1, 1]
 
 splines:
   grid_size: 5
@@ -17,10 +20,10 @@ splines:
   grid_cooldown_cycles: 20
 
 training:
-  learning_rate: 0.0001
+  learning_rate: 0.001
   max_cycles: 600
-  min_cycles: 5
-  convergence_eps: 0.001
+  min_cycles: 20
+  convergence_eps: 0.01
   batch_size: 20
   verbose: false
 
@@ -46,25 +49,25 @@ supervisor:
 edges:
   L1_00:
     lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
-  L1_01:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_min_x: -0.1
+    lut_max_x: 1.1
+  #L1_01:
+  #  lut_bins: 256
+  #  lut_min_x: -0.1
+  #  lut_max_x: 1.1
   L1_10:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
-  L1_11:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
+  #L1_11:
+  #  lut_bins: 256
+  #  lut_min_x: -0.1
+  #  lut_max_x: 1.1
   L2_00:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 2.0
-  L2_10:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 2.0
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
+  #L2_10:
+  #  lut_bins: 256
+  #  lut_min_x: -0.2
+  #  lut_max_x: 2.2

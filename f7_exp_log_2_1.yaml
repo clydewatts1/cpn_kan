@@ -3,6 +3,9 @@ blueprint:
   description: "KAN-CPN benchmark config for f7 exp log (2->1)"
   version: "1.0"
 
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
   layers: [2, 2, 1]
 

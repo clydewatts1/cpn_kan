@@ -4,6 +4,9 @@ blueprint:
   description: "KAN-CPN benchmark config for f4 trig add (2->1)"
   version: "1.0"
 
+  init_strategy: "identity"
+  init_seed: 42
+
 network:
   layers: [2, 2, 1]
 
@@ -17,10 +20,10 @@ splines:
   grid_cooldown_cycles: 5
 
 training:
-  learning_rate: 0.0003
-  max_cycles: 100
-  min_cycles: 5
-  convergence_eps: 0.01
+  learning_rate: 0.0001
+  max_cycles: 1000
+  min_cycles: 1000
+  convergence_eps: 0.001
   batch_size: 20
 
 data:
@@ -44,26 +47,26 @@ supervisor:
 
 edges:
   L1_00:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
-  L1_01:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
   L1_10:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
+  L1_01:
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
   L1_11:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -0.1
+    lut_max_x: 1.1
   L2_00:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -3.0
+    lut_max_x: 3.0
   L2_10:
-    lut_bins: 256
-    lut_min_x: 0.0
-    lut_max_x: 1.0
+    lut_bins: 512
+    lut_min_x: -3.0
+    lut_max_x: 3.0

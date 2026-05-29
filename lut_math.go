@@ -1,6 +1,9 @@
 package main
 
-import "math"
+import (
+	"math"
+	"math/rand"
+)
 
 // LutWeights holds the discretized bins for a single edge using integer quantization.
 // In Go, struct fields start with an uppercase letter to make them exported (public)
@@ -43,6 +46,101 @@ func NewLutWeights(numBins int, minX, maxX float64, scaleShift uint8) *LutWeight
 		ScaleShift: scaleShift,
 		LUT:        lut,
 	}
+}
+
+// NewLutWeightsWithStrategy builds a LUT and fills it according to the requested
+// initialisation strategy. It mirrors NewSplineWeightsWithStrategy so that the
+// same strategy keyword works seamlessly for both engine modes.
+//
+// Educational Comment for Beginner Go Programmers:
+// Integer arithmetic is much faster than floating-point on most hardware, which is
+// why LUT values are stored as int32 scaled by 2^scaleShift. All random values
+// generated in float64 space must be quantised to int32 before storing in the LUT.
+func NewLutWeightsWithStrategy(numBins int, minX, maxX float64, scaleShift uint8, strategy string, rng *rand.Rand) *LutWeights {
+	// Always build the identity LUT first — all strategies start from a valid struct.
+	lw := NewLutWeights(numBins, minX, maxX, scaleShift)
+	multiplier := float64(int(1 << scaleShift))
+	domainSpan := maxX - minX
+
+	switch strategy {
+
+	// "zero": every bin is set to the quantised representation of 0.0.
+	// The network will output zero for any input — a maximally symmetric start.
+	case "zero":
+		for i := range lw.LUT {
+			lw.LUT[i] = 0
+		}
+
+	// "random_uniform": fill each bin with a value drawn uniformly from [minX, maxX],
+	// then quantise it to the int32 scale. Produces a jagged, high-variance starting shape.
+	case "random_uniform":
+		for i := range lw.LUT {
+			valFloat := minX + rng.Float64()*domainSpan
+			lw.LUT[i] = int32(math.Round(valFloat * multiplier))
+		}
+
+	// "random_normal": draw from N(0, sigma) where sigma = domain_span / 4,
+	// then clamp to [minX, maxX] and quantise. Softer than random_uniform.
+	case "random_normal":
+		sigma := domainSpan / 4.0
+		for i := range lw.LUT {
+			valFloat := rng.NormFloat64() * sigma
+			// Clamp to the valid LUT domain to avoid out-of-range quantisation artifacts.
+			if valFloat < minX {
+				valFloat = minX
+			}
+			if valFloat > maxX {
+				valFloat = maxX
+			}
+			lw.LUT[i] = int32(math.Round(valFloat * multiplier))
+		}
+
+	// "small_noise": add a small perturbation (5% of domain span) to each linear-ramp value.
+	// The quantised noise is added directly to the already-quantised identity bin.
+	case "small_noise":
+		noiseScaleInt := int32(math.Round(0.05 * domainSpan * multiplier))
+		for i := range lw.LUT {
+			// We sample noise as a fraction of noiseScaleInt so the perturbation is bounded.
+			noise := int32(math.Round(rng.NormFloat64() * float64(noiseScaleInt)))
+			lw.LUT[i] += noise
+		}
+
+	// "greville_x2": approximate phi(x) = x^2
+	// For LUT, the "Greville abscissa" is the midpoint x-value of each bin.
+	case "greville_x2":
+		for i := 0; i < numBins; i++ {
+			progress := (float64(i) + 0.5) / float64(numBins)
+			x_i := minX + progress*domainSpan
+			lw.LUT[i] = int32(math.Round(x_i * x_i * multiplier))
+		}
+
+	// "greville_sin": approximate phi(x) = sin(x)
+	case "greville_sin":
+		for i := 0; i < numBins; i++ {
+			progress := (float64(i) + 0.5) / float64(numBins)
+			x_i := minX + progress*domainSpan
+			lw.LUT[i] = int32(math.Round(math.Sin(x_i) * multiplier))
+		}
+
+	// "greville_log": approximate phi(x) = log(x)
+	// We clamp the domain to a small positive epsilon (1e-8) to avoid math.NaN
+	// or math.Inf on domains that cross or touch zero.
+	case "greville_log":
+		for i := 0; i < numBins; i++ {
+			progress := (float64(i) + 0.5) / float64(numBins)
+			x_i := minX + progress*domainSpan
+			if x_i < 1e-8 {
+				x_i = 1e-8
+			}
+			lw.LUT[i] = int32(math.Round(math.Log(x_i) * multiplier))
+		}
+
+	// "identity" (default): keep the linear ramp produced by NewLutWeights.
+	default:
+		// identity — nothing to change
+	}
+
+	return lw
 }
 
 // GetLutIndex maps a scaled continuous input feature to an integer memory bin using integer arithmetic.

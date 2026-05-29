@@ -481,3 +481,81 @@ func TestEvaluateSpline_Idempotent(t *testing.T) {
 			result1, result2)
 	}
 }
+
+func TestGramSchmidtOrthogonalize(t *testing.T) {
+	t.Parallel()
+
+	// 2 vectors in 2D
+	vecs := [][]float64{
+		{1.0, 1.0},
+		{1.0, 0.0},
+	}
+	
+	ortho := GramSchmidtOrthogonalize(vecs)
+	
+	if len(ortho) != 2 || len(ortho[0]) != 2 || len(ortho[1]) != 2 {
+		t.Fatalf("GramSchmidtOrthogonalize returned wrong dimensions")
+	}
+
+	dot := func(u, v []float64) float64 {
+		return u[0]*v[0] + u[1]*v[1]
+	}
+
+	norm := func(v []float64) float64 {
+		return math.Sqrt(dot(v, v))
+	}
+
+	// 1. Check orthogonality
+	d := dot(ortho[0], ortho[1])
+	if math.Abs(d) > 1e-12 {
+		t.Errorf("Vectors are not orthogonal: dot product = %.15f", d)
+	}
+
+	// 2. Check norm preservation (should match first vector's original norm)
+	refNorm := math.Sqrt(2.0) // norm of [1, 1]
+	
+	if !floatsAlmostEqual(norm(ortho[0]), refNorm, 1e-12) {
+		t.Errorf("First vector norm changed: got %.15f, want %.15f", norm(ortho[0]), refNorm)
+	}
+	if !floatsAlmostEqual(norm(ortho[1]), refNorm, 1e-12) {
+		t.Errorf("Second vector norm changed: got %.15f, want %.15f", norm(ortho[1]), refNorm)
+	}
+}
+
+func TestGrevilleFnInit(t *testing.T) {
+	t.Parallel()
+
+	// We don't need a real RNG for these strategies since they are deterministic
+	swX2 := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_x2", nil)
+	swSin := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_sin", nil)
+	swLog := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_log", nil)
+	
+	// identity weights are the Greville abscissae (tau)
+	swId := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "identity", nil)
+	
+	for i := range swId.Weights {
+		tau := swId.Weights[i]
+		
+		// 1. greville_x2
+		expectedX2 := tau * tau
+		if !floatsAlmostEqual(swX2.Weights[i], expectedX2, 1e-12) {
+			t.Errorf("greville_x2 at index %d: got %.15f, want %.15f", i, swX2.Weights[i], expectedX2)
+		}
+		
+		// 2. greville_sin
+		expectedSin := math.Sin(tau)
+		if !floatsAlmostEqual(swSin.Weights[i], expectedSin, 1e-12) {
+			t.Errorf("greville_sin at index %d: got %.15f, want %.15f", i, swSin.Weights[i], expectedSin)
+		}
+		
+		// 3. greville_log
+		clampedTau := tau
+		if clampedTau < 1e-8 {
+			clampedTau = 1e-8
+		}
+		expectedLog := math.Log(clampedTau)
+		if !floatsAlmostEqual(swLog.Weights[i], expectedLog, 1e-12) {
+			t.Errorf("greville_log at index %d: got %.15f, want %.15f", i, swLog.Weights[i], expectedLog)
+		}
+	}
+}
