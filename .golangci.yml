@@ -1,0 +1,16 @@
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  enable:
+    - gofmt
+    - govet
+    - staticcheck
+    - revive
+    - errcheck
+    - gosimple
+    - ineffassign
+
+issues:
+  exclude-use-default: false

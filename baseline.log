@@ -1,20 +1,20 @@
 [Config] convergence_eps: 0.010000 (1.00%)
-╔══════════════════════════════════════════════════════════════╗
-║  KAN-CPN Engine                                              ║
-╠══════════════════════════════════════════════════════════════╣
-║  Blueprint   : f1_additive_2_1  v1.0
-║  Description : KAN-CPN benchmark config for f1 additive (2->1)
-║  Config file : f1_additive_2_1.yaml
-╠══════════════════════════════════════════════════════════════╣
-║  Architecture: [2 1 1]
-║  Splines     : gridSize=5  order=3  maxGridSize=5
-║  Adaptation  : minGridSize=5  lrScale=0.50  reduceThreshold=0.40
-║  Cooldown    : gridCooldownCycles=20
-║  Training    : lr=0.0001  maxCycles=600  minCycles=5
-║  Init        : strategy=identity  seed=42
-║  Data        : data/data_f1_additive_2_1_train.csv / data/data_f1_additive_2_1_test.csv
-║  Output      : results\f1_additive_2_1_*
-╚══════════════════════════════════════════════════════════════╝
+ÔòöÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòù
+Ôòæ  KAN-CPN Engine                                              Ôòæ
+ÔòáÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòú
+Ôòæ  Blueprint   : f1_additive_2_1  v1.0
+Ôòæ  Description : KAN-CPN benchmark config for f1 additive (2->1)
+Ôòæ  Config file : f1_additive_2_1.yaml
+ÔòáÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòú
+Ôòæ  Architecture: [2 1 1]
+Ôòæ  Splines     : gridSize=5  order=3  maxGridSize=5
+Ôòæ  Adaptation  : minGridSize=5  lrScale=0.50  reduceThreshold=0.40
+Ôòæ  Cooldown    : gridCooldownCycles=20
+Ôòæ  Training    : lr=0.0001  maxCycles=600  minCycles=5
+Ôòæ  Init        : strategy=identity  seed=42
+Ôòæ  Data        : data/data_f1_additive_2_1_train.csv / data/data_f1_additive_2_1_test.csv
+Ôòæ  Output      : results\f1_additive_2_1_*
+ÔòÜÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòØ
 [Edge Config]  EdgeID   GridSize  Order  MaxGrid  LR        InitStrategy
 [Edge Config]  ------   --------  -----  -------  ----------  -------------
 [Edge Config]  L1_00    5         3      5        0.000100  identity     
@@ -27,376 +27,376 @@ Dataset: data/data_f1_additive_2_1_train.csv (4000 rows)
 [Cycle 0 | grid=5] Train MSE: 0.974210  Test MSE: 0.976761 (baseline)
 
 --- Running Cycle 1/600 ---
-[Cycle 1/600 | grid=5] Train MSE: 0.227342  Test MSE: 0.225844  (↓ 76.66% train)
+[Cycle 1/600 | grid=5] Train MSE: 0.229150  Test MSE: 0.227654  (Ôåô 76.48% train)
 
 --- Running Cycle 2/600 ---
-[Cycle 2/600 | grid=5] Train MSE: 0.078643  Test MSE: 0.077120  (↓ 65.41% train)
+[Cycle 2/600 | grid=5] Train MSE: 0.080307  Test MSE: 0.078782  (Ôåô 64.95% train)
 
 --- Running Cycle 3/600 ---
-[Cycle 3/600 | grid=5] Train MSE: 0.033692  Test MSE: 0.032424  (↓ 57.16% train)
+[Cycle 3/600 | grid=5] Train MSE: 0.034084  Test MSE: 0.032813  (Ôåô 57.56% train)
 
 --- Running Cycle 4/600 ---
-[Cycle 4/600 | grid=5] Train MSE: 0.017055  Test MSE: 0.016032  (↓ 49.38% train)
+[Cycle 4/600 | grid=5] Train MSE: 0.017318  Test MSE: 0.016291  (Ôåô 49.19% train)
 
 --- Running Cycle 5/600 ---
-[Cycle 5/600 | grid=5] Train MSE: 0.010386  Test MSE: 0.009552  (↓ 39.10% train)
+[Cycle 5/600 | grid=5] Train MSE: 0.010486  Test MSE: 0.009649  (Ôåô 39.45% train)
 
 --- Running Cycle 6/600 ---
-[Cycle 6/600 | grid=5] Train MSE: 0.007367  Test MSE: 0.006672  (↓ 29.07% train)
+[Cycle 6/600 | grid=5] Train MSE: 0.007441  Test MSE: 0.006743  (Ôåô 29.03% train)
 
 --- Running Cycle 7/600 ---
-[Cycle 7/600 | grid=5] Train MSE: 0.005837  Test MSE: 0.005245  (↓ 20.77% train)
+[Cycle 7/600 | grid=5] Train MSE: 0.005870  Test MSE: 0.005275  (Ôåô 21.12% train)
 
 --- Running Cycle 8/600 ---
-[Cycle 8/600 | grid=5] Train MSE: 0.004939  Test MSE: 0.004424  (↓ 15.39% train)
+[Cycle 8/600 | grid=5] Train MSE: 0.004955  Test MSE: 0.004439  (Ôåô 15.59% train)
 
 --- Running Cycle 9/600 ---
-[Cycle 9/600 | grid=5] Train MSE: 0.004335  Test MSE: 0.003881  (↓ 12.21% train)
+[Cycle 9/600 | grid=5] Train MSE: 0.004343  Test MSE: 0.003887  (Ôåô 12.35% train)
 
 --- Running Cycle 10/600 ---
-[Cycle 10/600 | grid=5] Train MSE: 0.003881  Test MSE: 0.003473  (↓ 10.48% train)
+[Cycle 10/600 | grid=5] Train MSE: 0.003886  Test MSE: 0.003477  (Ôåô 10.52% train)
 
 --- Running Cycle 11/600 ---
-[Cycle 11/600 | grid=5] Train MSE: 0.003514  Test MSE: 0.003145  (↓ 9.47% train)
+[Cycle 11/600 | grid=5] Train MSE: 0.003516  Test MSE: 0.003147  (Ôåô 9.51% train)
 
 --- Running Cycle 12/600 ---
-[Cycle 12/600 | grid=5] Train MSE: 0.003202  Test MSE: 0.002865  (↓ 8.87% train)
+[Cycle 12/600 | grid=5] Train MSE: 0.003203  Test MSE: 0.002866  (Ôåô 8.89% train)
 
 --- Running Cycle 13/600 ---
-[Cycle 13/600 | grid=5] Train MSE: 0.002931  Test MSE: 0.002621  (↓ 8.46% train)
+[Cycle 13/600 | grid=5] Train MSE: 0.002932  Test MSE: 0.002623  (Ôåô 8.47% train)
 
 --- Running Cycle 14/600 ---
-[Cycle 14/600 | grid=5] Train MSE: 0.002692  Test MSE: 0.002406  (↓ 8.16% train)
+[Cycle 14/600 | grid=5] Train MSE: 0.002693  Test MSE: 0.002407  (Ôåô 8.17% train)
 
 --- Running Cycle 15/600 ---
-[Cycle 15/600 | grid=5] Train MSE: 0.002479  Test MSE: 0.002214  (↓ 7.91% train)
+[Cycle 15/600 | grid=5] Train MSE: 0.002479  Test MSE: 0.002214  (Ôåô 7.92% train)
 
 --- Running Cycle 16/600 ---
-[Cycle 16/600 | grid=5] Train MSE: 0.002288  Test MSE: 0.002041  (↓ 7.70% train)
+[Cycle 16/600 | grid=5] Train MSE: 0.002288  Test MSE: 0.002042  (Ôåô 7.70% train)
 
 --- Running Cycle 17/600 ---
-[Cycle 17/600 | grid=5] Train MSE: 0.002116  Test MSE: 0.001887  (↓ 7.49% train)
+[Cycle 17/600 | grid=5] Train MSE: 0.002117  Test MSE: 0.001887  (Ôåô 7.50% train)
 
 --- Running Cycle 18/600 ---
-[Cycle 18/600 | grid=5] Train MSE: 0.001962  Test MSE: 0.001747  (↓ 7.30% train)
+[Cycle 18/600 | grid=5] Train MSE: 0.001962  Test MSE: 0.001747  (Ôåô 7.31% train)
 
 --- Running Cycle 19/600 ---
-[Cycle 19/600 | grid=5] Train MSE: 0.001822  Test MSE: 0.001621  (↓ 7.12% train)
+[Cycle 19/600 | grid=5] Train MSE: 0.001822  Test MSE: 0.001621  (Ôåô 7.12% train)
 
 --- Running Cycle 20/600 ---
-[Cycle 20/600 | grid=5] Train MSE: 0.001696  Test MSE: 0.001507  (↓ 6.94% train)
+[Cycle 20/600 | grid=5] Train MSE: 0.001696  Test MSE: 0.001507  (Ôåô 6.94% train)
 
 --- Running Cycle 21/600 ---
-[Cycle 21/600 | grid=5] Train MSE: 0.001581  Test MSE: 0.001403  (↓ 6.76% train)
+[Cycle 21/600 | grid=5] Train MSE: 0.001581  Test MSE: 0.001404  (Ôåô 6.76% train)
 
 --- Running Cycle 22/600 ---
-[Cycle 22/600 | grid=5] Train MSE: 0.001477  Test MSE: 0.001310  (↓ 6.59% train)
+[Cycle 22/600 | grid=5] Train MSE: 0.001477  Test MSE: 0.001310  (Ôåô 6.59% train)
 
 --- Running Cycle 23/600 ---
-[Cycle 23/600 | grid=5] Train MSE: 0.001382  Test MSE: 0.001224  (↓ 6.41% train)
+[Cycle 23/600 | grid=5] Train MSE: 0.001382  Test MSE: 0.001225  (Ôåô 6.42% train)
 
 --- Running Cycle 24/600 ---
-[Cycle 24/600 | grid=5] Train MSE: 0.001296  Test MSE: 0.001147  (↓ 6.25% train)
+[Cycle 24/600 | grid=5] Train MSE: 0.001296  Test MSE: 0.001147  (Ôåô 6.25% train)
 
 --- Running Cycle 25/600 ---
-[Cycle 25/600 | grid=5] Train MSE: 0.001217  Test MSE: 0.001076  (↓ 6.08% train)
+[Cycle 25/600 | grid=5] Train MSE: 0.001217  Test MSE: 0.001076  (Ôåô 6.08% train)
 
 --- Running Cycle 26/600 ---
-[Cycle 26/600 | grid=5] Train MSE: 0.001145  Test MSE: 0.001012  (↓ 5.91% train)
+[Cycle 26/600 | grid=5] Train MSE: 0.001145  Test MSE: 0.001012  (Ôåô 5.91% train)
 
 --- Running Cycle 27/600 ---
-[Cycle 27/600 | grid=5] Train MSE: 0.001079  Test MSE: 0.000953  (↓ 5.74% train)
+[Cycle 27/600 | grid=5] Train MSE: 0.001079  Test MSE: 0.000953  (Ôåô 5.74% train)
 
 --- Running Cycle 28/600 ---
-[Cycle 28/600 | grid=5] Train MSE: 0.001019  Test MSE: 0.000899  (↓ 5.58% train)
+[Cycle 28/600 | grid=5] Train MSE: 0.001019  Test MSE: 0.000899  (Ôåô 5.57% train)
 
 --- Running Cycle 29/600 ---
-[Cycle 29/600 | grid=5] Train MSE: 0.000964  Test MSE: 0.000850  (↓ 5.41% train)
+[Cycle 29/600 | grid=5] Train MSE: 0.000964  Test MSE: 0.000850  (Ôåô 5.41% train)
 
 --- Running Cycle 30/600 ---
-[Cycle 30/600 | grid=5] Train MSE: 0.000913  Test MSE: 0.000805  (↓ 5.25% train)
+[Cycle 30/600 | grid=5] Train MSE: 0.000914  Test MSE: 0.000805  (Ôåô 5.25% train)
 
 --- Running Cycle 31/600 ---
-[Cycle 31/600 | grid=5] Train MSE: 0.000867  Test MSE: 0.000764  (↓ 5.09% train)
+[Cycle 31/600 | grid=5] Train MSE: 0.000867  Test MSE: 0.000764  (Ôåô 5.09% train)
 
 --- Running Cycle 32/600 ---
-[Cycle 32/600 | grid=5] Train MSE: 0.000824  Test MSE: 0.000726  (↓ 4.94% train)
+[Cycle 32/600 | grid=5] Train MSE: 0.000824  Test MSE: 0.000726  (Ôåô 4.93% train)
 
 --- Running Cycle 33/600 ---
-[Cycle 33/600 | grid=5] Train MSE: 0.000785  Test MSE: 0.000691  (↓ 4.78% train)
+[Cycle 33/600 | grid=5] Train MSE: 0.000785  Test MSE: 0.000691  (Ôåô 4.78% train)
 
 --- Running Cycle 34/600 ---
-[Cycle 34/600 | grid=5] Train MSE: 0.000748  Test MSE: 0.000658  (↓ 4.63% train)
+[Cycle 34/600 | grid=5] Train MSE: 0.000748  Test MSE: 0.000659  (Ôåô 4.63% train)
 
 --- Running Cycle 35/600 ---
-[Cycle 35/600 | grid=5] Train MSE: 0.000715  Test MSE: 0.000629  (↓ 4.49% train)
+[Cycle 35/600 | grid=5] Train MSE: 0.000715  Test MSE: 0.000629  (Ôåô 4.48% train)
 
 --- Running Cycle 36/600 ---
-[Cycle 36/600 | grid=5] Train MSE: 0.000684  Test MSE: 0.000601  (↓ 4.34% train)
+[Cycle 36/600 | grid=5] Train MSE: 0.000684  Test MSE: 0.000602  (Ôåô 4.34% train)
 
 --- Running Cycle 37/600 ---
-[Cycle 37/600 | grid=5] Train MSE: 0.000655  Test MSE: 0.000576  (↓ 4.21% train)
+[Cycle 37/600 | grid=5] Train MSE: 0.000655  Test MSE: 0.000576  (Ôåô 4.21% train)
 
 --- Running Cycle 38/600 ---
-[Cycle 38/600 | grid=5] Train MSE: 0.000628  Test MSE: 0.000553  (↓ 4.07% train)
+[Cycle 38/600 | grid=5] Train MSE: 0.000628  Test MSE: 0.000553  (Ôåô 4.07% train)
 
 --- Running Cycle 39/600 ---
-[Cycle 39/600 | grid=5] Train MSE: 0.000604  Test MSE: 0.000531  (↓ 3.95% train)
+[Cycle 39/600 | grid=5] Train MSE: 0.000604  Test MSE: 0.000531  (Ôåô 3.94% train)
 
 --- Running Cycle 40/600 ---
-[Cycle 40/600 | grid=5] Train MSE: 0.000581  Test MSE: 0.000511  (↓ 3.82% train)
+[Cycle 40/600 | grid=5] Train MSE: 0.000581  Test MSE: 0.000511  (Ôåô 3.82% train)
 
 --- Running Cycle 41/600 ---
-[Cycle 41/600 | grid=5] Train MSE: 0.000559  Test MSE: 0.000492  (↓ 3.70% train)
+[Cycle 41/600 | grid=5] Train MSE: 0.000559  Test MSE: 0.000492  (Ôåô 3.70% train)
 
 --- Running Cycle 42/600 ---
-[Cycle 42/600 | grid=5] Train MSE: 0.000539  Test MSE: 0.000474  (↓ 3.58% train)
+[Cycle 42/600 | grid=5] Train MSE: 0.000539  Test MSE: 0.000474  (Ôåô 3.58% train)
 
 --- Running Cycle 43/600 ---
-[Cycle 43/600 | grid=5] Train MSE: 0.000520  Test MSE: 0.000458  (↓ 3.47% train)
+[Cycle 43/600 | grid=5] Train MSE: 0.000520  Test MSE: 0.000458  (Ôåô 3.47% train)
 
 --- Running Cycle 44/600 ---
-[Cycle 44/600 | grid=5] Train MSE: 0.000503  Test MSE: 0.000443  (↓ 3.36% train)
+[Cycle 44/600 | grid=5] Train MSE: 0.000503  Test MSE: 0.000443  (Ôåô 3.36% train)
 
 --- Running Cycle 45/600 ---
-[Cycle 45/600 | grid=5] Train MSE: 0.000486  Test MSE: 0.000428  (↓ 3.26% train)
+[Cycle 45/600 | grid=5] Train MSE: 0.000487  Test MSE: 0.000429  (Ôåô 3.25% train)
 
 --- Running Cycle 46/600 ---
-[Cycle 46/600 | grid=5] Train MSE: 0.000471  Test MSE: 0.000415  (↓ 3.16% train)
+[Cycle 46/600 | grid=5] Train MSE: 0.000471  Test MSE: 0.000415  (Ôåô 3.16% train)
 
 --- Running Cycle 47/600 ---
-[Cycle 47/600 | grid=5] Train MSE: 0.000457  Test MSE: 0.000403  (↓ 3.06% train)
+[Cycle 47/600 | grid=5] Train MSE: 0.000457  Test MSE: 0.000403  (Ôåô 3.06% train)
 
 --- Running Cycle 48/600 ---
-[Cycle 48/600 | grid=5] Train MSE: 0.000443  Test MSE: 0.000391  (↓ 2.97% train)
+[Cycle 48/600 | grid=5] Train MSE: 0.000443  Test MSE: 0.000391  (Ôåô 2.97% train)
 
 --- Running Cycle 49/600 ---
-[Cycle 49/600 | grid=5] Train MSE: 0.000430  Test MSE: 0.000380  (↓ 2.89% train)
+[Cycle 49/600 | grid=5] Train MSE: 0.000430  Test MSE: 0.000380  (Ôåô 2.88% train)
 
 --- Running Cycle 50/600 ---
-[Cycle 50/600 | grid=5] Train MSE: 0.000418  Test MSE: 0.000369  (↓ 2.80% train)
+[Cycle 50/600 | grid=5] Train MSE: 0.000418  Test MSE: 0.000369  (Ôåô 2.80% train)
 
 --- Running Cycle 51/600 ---
-[Cycle 51/600 | grid=5] Train MSE: 0.000407  Test MSE: 0.000359  (↓ 2.72% train)
+[Cycle 51/600 | grid=5] Train MSE: 0.000407  Test MSE: 0.000360  (Ôåô 2.72% train)
 
 --- Running Cycle 52/600 ---
-[Cycle 52/600 | grid=5] Train MSE: 0.000396  Test MSE: 0.000350  (↓ 2.64% train)
+[Cycle 52/600 | grid=5] Train MSE: 0.000396  Test MSE: 0.000350  (Ôåô 2.65% train)
 
 --- Running Cycle 53/600 ---
-[Cycle 53/600 | grid=5] Train MSE: 0.000386  Test MSE: 0.000341  (↓ 2.57% train)
+[Cycle 53/600 | grid=5] Train MSE: 0.000386  Test MSE: 0.000341  (Ôåô 2.57% train)
 
 --- Running Cycle 54/600 ---
-[Cycle 54/600 | grid=5] Train MSE: 0.000376  Test MSE: 0.000333  (↓ 2.50% train)
+[Cycle 54/600 | grid=5] Train MSE: 0.000376  Test MSE: 0.000333  (Ôåô 2.50% train)
 
 --- Running Cycle 55/600 ---
-[Cycle 55/600 | grid=5] Train MSE: 0.000367  Test MSE: 0.000325  (↓ 2.44% train)
+[Cycle 55/600 | grid=5] Train MSE: 0.000367  Test MSE: 0.000325  (Ôåô 2.44% train)
 
 --- Running Cycle 56/600 ---
-[Cycle 56/600 | grid=5] Train MSE: 0.000358  Test MSE: 0.000318  (↓ 2.37% train)
+[Cycle 56/600 | grid=5] Train MSE: 0.000358  Test MSE: 0.000318  (Ôåô 2.37% train)
 
 --- Running Cycle 57/600 ---
-[Cycle 57/600 | grid=5] Train MSE: 0.000350  Test MSE: 0.000310  (↓ 2.31% train)
+[Cycle 57/600 | grid=5] Train MSE: 0.000350  Test MSE: 0.000310  (Ôåô 2.31% train)
 
 --- Running Cycle 58/600 ---
-[Cycle 58/600 | grid=5] Train MSE: 0.000342  Test MSE: 0.000304  (↓ 2.26% train)
+[Cycle 58/600 | grid=5] Train MSE: 0.000342  Test MSE: 0.000304  (Ôåô 2.26% train)
 
 --- Running Cycle 59/600 ---
-[Cycle 59/600 | grid=5] Train MSE: 0.000335  Test MSE: 0.000297  (↓ 2.20% train)
+[Cycle 59/600 | grid=5] Train MSE: 0.000335  Test MSE: 0.000297  (Ôåô 2.20% train)
 
 --- Running Cycle 60/600 ---
-[Cycle 60/600 | grid=5] Train MSE: 0.000327  Test MSE: 0.000291  (↓ 2.15% train)
+[Cycle 60/600 | grid=5] Train MSE: 0.000328  Test MSE: 0.000291  (Ôåô 2.15% train)
 
 --- Running Cycle 61/600 ---
-[Cycle 61/600 | grid=5] Train MSE: 0.000321  Test MSE: 0.000285  (↓ 2.10% train)
+[Cycle 61/600 | grid=5] Train MSE: 0.000321  Test MSE: 0.000285  (Ôåô 2.10% train)
 
 --- Running Cycle 62/600 ---
-[Cycle 62/600 | grid=5] Train MSE: 0.000314  Test MSE: 0.000279  (↓ 2.05% train)
+[Cycle 62/600 | grid=5] Train MSE: 0.000314  Test MSE: 0.000279  (Ôåô 2.05% train)
 
 --- Running Cycle 63/600 ---
-[Cycle 63/600 | grid=5] Train MSE: 0.000308  Test MSE: 0.000274  (↓ 2.00% train)
+[Cycle 63/600 | grid=5] Train MSE: 0.000308  Test MSE: 0.000274  (Ôåô 2.00% train)
 
 --- Running Cycle 64/600 ---
-[Cycle 64/600 | grid=5] Train MSE: 0.000302  Test MSE: 0.000269  (↓ 1.96% train)
+[Cycle 64/600 | grid=5] Train MSE: 0.000302  Test MSE: 0.000269  (Ôåô 1.96% train)
 
 --- Running Cycle 65/600 ---
-[Cycle 65/600 | grid=5] Train MSE: 0.000296  Test MSE: 0.000264  (↓ 1.92% train)
+[Cycle 65/600 | grid=5] Train MSE: 0.000296  Test MSE: 0.000264  (Ôåô 1.91% train)
 
 --- Running Cycle 66/600 ---
-[Cycle 66/600 | grid=5] Train MSE: 0.000290  Test MSE: 0.000259  (↓ 1.88% train)
+[Cycle 66/600 | grid=5] Train MSE: 0.000290  Test MSE: 0.000259  (Ôåô 1.87% train)
 
 --- Running Cycle 67/600 ---
-[Cycle 67/600 | grid=5] Train MSE: 0.000285  Test MSE: 0.000254  (↓ 1.84% train)
+[Cycle 67/600 | grid=5] Train MSE: 0.000285  Test MSE: 0.000255  (Ôåô 1.83% train)
 
 --- Running Cycle 68/600 ---
-[Cycle 68/600 | grid=5] Train MSE: 0.000280  Test MSE: 0.000250  (↓ 1.80% train)
+[Cycle 68/600 | grid=5] Train MSE: 0.000280  Test MSE: 0.000250  (Ôåô 1.80% train)
 
 --- Running Cycle 69/600 ---
-[Cycle 69/600 | grid=5] Train MSE: 0.000275  Test MSE: 0.000246  (↓ 1.76% train)
+[Cycle 69/600 | grid=5] Train MSE: 0.000275  Test MSE: 0.000246  (Ôåô 1.76% train)
 
 --- Running Cycle 70/600 ---
-[Cycle 70/600 | grid=5] Train MSE: 0.000270  Test MSE: 0.000242  (↓ 1.73% train)
+[Cycle 70/600 | grid=5] Train MSE: 0.000270  Test MSE: 0.000242  (Ôåô 1.73% train)
 
 --- Running Cycle 71/600 ---
-[Cycle 71/600 | grid=5] Train MSE: 0.000266  Test MSE: 0.000238  (↓ 1.69% train)
+[Cycle 71/600 | grid=5] Train MSE: 0.000266  Test MSE: 0.000238  (Ôåô 1.69% train)
 
 --- Running Cycle 72/600 ---
-[Cycle 72/600 | grid=5] Train MSE: 0.000261  Test MSE: 0.000234  (↓ 1.66% train)
+[Cycle 72/600 | grid=5] Train MSE: 0.000261  Test MSE: 0.000234  (Ôåô 1.66% train)
 
 --- Running Cycle 73/600 ---
-[Cycle 73/600 | grid=5] Train MSE: 0.000257  Test MSE: 0.000230  (↓ 1.63% train)
+[Cycle 73/600 | grid=5] Train MSE: 0.000257  Test MSE: 0.000230  (Ôåô 1.63% train)
 
 --- Running Cycle 74/600 ---
-[Cycle 74/600 | grid=5] Train MSE: 0.000253  Test MSE: 0.000227  (↓ 1.60% train)
+[Cycle 74/600 | grid=5] Train MSE: 0.000253  Test MSE: 0.000227  (Ôåô 1.60% train)
 
 --- Running Cycle 75/600 ---
-[Cycle 75/600 | grid=5] Train MSE: 0.000249  Test MSE: 0.000223  (↓ 1.57% train)
+[Cycle 75/600 | grid=5] Train MSE: 0.000249  Test MSE: 0.000224  (Ôåô 1.57% train)
 
 --- Running Cycle 76/600 ---
-[Cycle 76/600 | grid=5] Train MSE: 0.000245  Test MSE: 0.000220  (↓ 1.54% train)
+[Cycle 76/600 | grid=5] Train MSE: 0.000245  Test MSE: 0.000220  (Ôåô 1.54% train)
 
 --- Running Cycle 77/600 ---
-[Cycle 77/600 | grid=5] Train MSE: 0.000241  Test MSE: 0.000217  (↓ 1.52% train)
+[Cycle 77/600 | grid=5] Train MSE: 0.000241  Test MSE: 0.000217  (Ôåô 1.51% train)
 
 --- Running Cycle 78/600 ---
-[Cycle 78/600 | grid=5] Train MSE: 0.000238  Test MSE: 0.000214  (↓ 1.49% train)
+[Cycle 78/600 | grid=5] Train MSE: 0.000238  Test MSE: 0.000214  (Ôåô 1.49% train)
 
 --- Running Cycle 79/600 ---
-[Cycle 79/600 | grid=5] Train MSE: 0.000234  Test MSE: 0.000211  (↓ 1.46% train)
+[Cycle 79/600 | grid=5] Train MSE: 0.000234  Test MSE: 0.000211  (Ôåô 1.46% train)
 
 --- Running Cycle 80/600 ---
-[Cycle 80/600 | grid=5] Train MSE: 0.000231  Test MSE: 0.000208  (↓ 1.44% train)
+[Cycle 80/600 | grid=5] Train MSE: 0.000231  Test MSE: 0.000208  (Ôåô 1.44% train)
 
 --- Running Cycle 81/600 ---
-[Cycle 81/600 | grid=5] Train MSE: 0.000228  Test MSE: 0.000205  (↓ 1.42% train)
+[Cycle 81/600 | grid=5] Train MSE: 0.000228  Test MSE: 0.000205  (Ôåô 1.41% train)
 
 --- Running Cycle 82/600 ---
-[Cycle 82/600 | grid=5] Train MSE: 0.000224  Test MSE: 0.000202  (↓ 1.39% train)
+[Cycle 82/600 | grid=5] Train MSE: 0.000225  Test MSE: 0.000203  (Ôåô 1.39% train)
 
 --- Running Cycle 83/600 ---
-[Cycle 83/600 | grid=5] Train MSE: 0.000221  Test MSE: 0.000200  (↓ 1.37% train)
+[Cycle 83/600 | grid=5] Train MSE: 0.000222  Test MSE: 0.000200  (Ôåô 1.37% train)
 
 --- Running Cycle 84/600 ---
-[Cycle 84/600 | grid=5] Train MSE: 0.000218  Test MSE: 0.000197  (↓ 1.35% train)
+[Cycle 84/600 | grid=5] Train MSE: 0.000219  Test MSE: 0.000197  (Ôåô 1.35% train)
 
 --- Running Cycle 85/600 ---
-[Cycle 85/600 | grid=5] Train MSE: 0.000216  Test MSE: 0.000195  (↓ 1.33% train)
+[Cycle 85/600 | grid=5] Train MSE: 0.000216  Test MSE: 0.000195  (Ôåô 1.32% train)
 
 --- Running Cycle 86/600 ---
-[Cycle 86/600 | grid=5] Train MSE: 0.000213  Test MSE: 0.000192  (↓ 1.31% train)
+[Cycle 86/600 | grid=5] Train MSE: 0.000213  Test MSE: 0.000192  (Ôåô 1.30% train)
 
 --- Running Cycle 87/600 ---
-[Cycle 87/600 | grid=5] Train MSE: 0.000210  Test MSE: 0.000190  (↓ 1.28% train)
+[Cycle 87/600 | grid=5] Train MSE: 0.000210  Test MSE: 0.000190  (Ôåô 1.28% train)
 
 --- Running Cycle 88/600 ---
-[Cycle 88/600 | grid=5] Train MSE: 0.000207  Test MSE: 0.000188  (↓ 1.26% train)
+[Cycle 88/600 | grid=5] Train MSE: 0.000207  Test MSE: 0.000188  (Ôåô 1.26% train)
 
 --- Running Cycle 89/600 ---
-[Cycle 89/600 | grid=5] Train MSE: 0.000205  Test MSE: 0.000185  (↓ 1.25% train)
+[Cycle 89/600 | grid=5] Train MSE: 0.000205  Test MSE: 0.000186  (Ôåô 1.24% train)
 
 --- Running Cycle 90/600 ---
-[Cycle 90/600 | grid=5] Train MSE: 0.000202  Test MSE: 0.000183  (↓ 1.23% train)
+[Cycle 90/600 | grid=5] Train MSE: 0.000202  Test MSE: 0.000183  (Ôåô 1.23% train)
 
 --- Running Cycle 91/600 ---
-[Cycle 91/600 | grid=5] Train MSE: 0.000200  Test MSE: 0.000181  (↓ 1.21% train)
+[Cycle 91/600 | grid=5] Train MSE: 0.000200  Test MSE: 0.000181  (Ôåô 1.21% train)
 
 --- Running Cycle 92/600 ---
-[Cycle 92/600 | grid=5] Train MSE: 0.000197  Test MSE: 0.000179  (↓ 1.19% train)
+[Cycle 92/600 | grid=5] Train MSE: 0.000198  Test MSE: 0.000179  (Ôåô 1.19% train)
 
 --- Running Cycle 93/600 ---
-[Cycle 93/600 | grid=5] Train MSE: 0.000195  Test MSE: 0.000177  (↓ 1.17% train)
+[Cycle 93/600 | grid=5] Train MSE: 0.000195  Test MSE: 0.000177  (Ôåô 1.17% train)
 
 --- Running Cycle 94/600 ---
-[Cycle 94/600 | grid=5] Train MSE: 0.000193  Test MSE: 0.000175  (↓ 1.16% train)
+[Cycle 94/600 | grid=5] Train MSE: 0.000193  Test MSE: 0.000175  (Ôåô 1.15% train)
 
 --- Running Cycle 95/600 ---
-[Cycle 95/600 | grid=5] Train MSE: 0.000191  Test MSE: 0.000173  (↓ 1.14% train)
+[Cycle 95/600 | grid=5] Train MSE: 0.000191  Test MSE: 0.000173  (Ôåô 1.14% train)
 
 --- Running Cycle 96/600 ---
-[Cycle 96/600 | grid=5] Train MSE: 0.000188  Test MSE: 0.000171  (↓ 1.12% train)
+[Cycle 96/600 | grid=5] Train MSE: 0.000189  Test MSE: 0.000172  (Ôåô 1.12% train)
 
 --- Running Cycle 97/600 ---
-[Cycle 97/600 | grid=5] Train MSE: 0.000186  Test MSE: 0.000170  (↓ 1.11% train)
+[Cycle 97/600 | grid=5] Train MSE: 0.000187  Test MSE: 0.000170  (Ôåô 1.10% train)
 
 --- Running Cycle 98/600 ---
-[Cycle 98/600 | grid=5] Train MSE: 0.000184  Test MSE: 0.000168  (↓ 1.09% train)
+[Cycle 98/600 | grid=5] Train MSE: 0.000185  Test MSE: 0.000168  (Ôåô 1.09% train)
 
 --- Running Cycle 99/600 ---
-[Cycle 99/600 | grid=5] Train MSE: 0.000182  Test MSE: 0.000166  (↓ 1.07% train)
+[Cycle 99/600 | grid=5] Train MSE: 0.000183  Test MSE: 0.000166  (Ôåô 1.07% train)
 
 --- Running Cycle 100/600 ---
-[Cycle 100/600 | grid=5] Train MSE: 0.000180  Test MSE: 0.000165  (↓ 1.06% train)
+[Cycle 100/600 | grid=5] Train MSE: 0.000181  Test MSE: 0.000165  (Ôåô 1.06% train)
 
 --- Running Cycle 101/600 ---
-[Cycle 101/600 | grid=5] Train MSE: 0.000179  Test MSE: 0.000163  (↓ 1.04% train)
+[Cycle 101/600 | grid=5] Train MSE: 0.000179  Test MSE: 0.000163  (Ôåô 1.04% train)
 
 --- Running Cycle 102/600 ---
-[Cycle 102/600 | grid=5] Train MSE: 0.000177  Test MSE: 0.000161  (↓ 1.03% train)
+[Cycle 102/600 | grid=5] Train MSE: 0.000177  Test MSE: 0.000161  (Ôåô 1.03% train)
 
 --- Running Cycle 103/600 ---
-[Cycle 103/600 | grid=5] Train MSE: 0.000175  Test MSE: 0.000160  (↓ 1.02% train)
+[Cycle 103/600 | grid=5] Train MSE: 0.000175  Test MSE: 0.000160  (Ôåô 1.01% train)
 
 --- Running Cycle 104/600 ---
-[Cycle 104/600 | grid=5] Train MSE: 0.000173  Test MSE: 0.000158  (↓ 1.00% train)
+[Cycle 104/600 | grid=5] Train MSE: 0.000173  Test MSE: 0.000158  (Ôåô 1.00% train)
 
 --- Running Cycle 105/600 ---
-[Cycle 105/600 | grid=5] Train MSE: 0.000171  Test MSE: 0.000157  (↓ 0.99% train)
+[Cycle 105/600 | grid=5] Train MSE: 0.000172  Test MSE: 0.000157  (Ôåô 0.99% train)
 
 [Converged at cycle 105] gridSize=5 (maximum). Training complete.
 
 --- Final MSE History ---
 Cycle 0 (initial):   Train MSE: 0.974210  Test MSE: 0.976761  (grid=5)
-Cycle 1:             Train MSE: 0.227342  Test MSE: 0.225844  (76.66% train improvement, grid=5)
-Cycle 2:             Train MSE: 0.078643  Test MSE: 0.077120  (65.41% train improvement, grid=5)
-Cycle 3:             Train MSE: 0.033692  Test MSE: 0.032424  (57.16% train improvement, grid=5)
-Cycle 4:             Train MSE: 0.017055  Test MSE: 0.016032  (49.38% train improvement, grid=5)
-Cycle 5:             Train MSE: 0.010386  Test MSE: 0.009552  (39.10% train improvement, grid=5)
-Cycle 6:             Train MSE: 0.007367  Test MSE: 0.006672  (29.07% train improvement, grid=5)
-Cycle 7:             Train MSE: 0.005837  Test MSE: 0.005245  (20.77% train improvement, grid=5)
-Cycle 8:             Train MSE: 0.004939  Test MSE: 0.004424  (15.39% train improvement, grid=5)
-Cycle 9:             Train MSE: 0.004335  Test MSE: 0.003881  (12.21% train improvement, grid=5)
-Cycle 10:             Train MSE: 0.003881  Test MSE: 0.003473  (10.48% train improvement, grid=5)
-Cycle 11:             Train MSE: 0.003514  Test MSE: 0.003145  (9.47% train improvement, grid=5)
-Cycle 12:             Train MSE: 0.003202  Test MSE: 0.002865  (8.87% train improvement, grid=5)
-Cycle 13:             Train MSE: 0.002931  Test MSE: 0.002621  (8.46% train improvement, grid=5)
-Cycle 14:             Train MSE: 0.002692  Test MSE: 0.002406  (8.16% train improvement, grid=5)
-Cycle 15:             Train MSE: 0.002479  Test MSE: 0.002214  (7.91% train improvement, grid=5)
-Cycle 16:             Train MSE: 0.002288  Test MSE: 0.002041  (7.70% train improvement, grid=5)
-Cycle 17:             Train MSE: 0.002116  Test MSE: 0.001887  (7.49% train improvement, grid=5)
-Cycle 18:             Train MSE: 0.001962  Test MSE: 0.001747  (7.30% train improvement, grid=5)
+Cycle 1:             Train MSE: 0.229150  Test MSE: 0.227654  (76.48% train improvement, grid=5)
+Cycle 2:             Train MSE: 0.080307  Test MSE: 0.078782  (64.95% train improvement, grid=5)
+Cycle 3:             Train MSE: 0.034084  Test MSE: 0.032813  (57.56% train improvement, grid=5)
+Cycle 4:             Train MSE: 0.017318  Test MSE: 0.016291  (49.19% train improvement, grid=5)
+Cycle 5:             Train MSE: 0.010486  Test MSE: 0.009649  (39.45% train improvement, grid=5)
+Cycle 6:             Train MSE: 0.007441  Test MSE: 0.006743  (29.03% train improvement, grid=5)
+Cycle 7:             Train MSE: 0.005870  Test MSE: 0.005275  (21.12% train improvement, grid=5)
+Cycle 8:             Train MSE: 0.004955  Test MSE: 0.004439  (15.59% train improvement, grid=5)
+Cycle 9:             Train MSE: 0.004343  Test MSE: 0.003887  (12.35% train improvement, grid=5)
+Cycle 10:             Train MSE: 0.003886  Test MSE: 0.003477  (10.52% train improvement, grid=5)
+Cycle 11:             Train MSE: 0.003516  Test MSE: 0.003147  (9.51% train improvement, grid=5)
+Cycle 12:             Train MSE: 0.003203  Test MSE: 0.002866  (8.89% train improvement, grid=5)
+Cycle 13:             Train MSE: 0.002932  Test MSE: 0.002623  (8.47% train improvement, grid=5)
+Cycle 14:             Train MSE: 0.002693  Test MSE: 0.002407  (8.17% train improvement, grid=5)
+Cycle 15:             Train MSE: 0.002479  Test MSE: 0.002214  (7.92% train improvement, grid=5)
+Cycle 16:             Train MSE: 0.002288  Test MSE: 0.002042  (7.70% train improvement, grid=5)
+Cycle 17:             Train MSE: 0.002117  Test MSE: 0.001887  (7.50% train improvement, grid=5)
+Cycle 18:             Train MSE: 0.001962  Test MSE: 0.001747  (7.31% train improvement, grid=5)
 Cycle 19:             Train MSE: 0.001822  Test MSE: 0.001621  (7.12% train improvement, grid=5)
 Cycle 20:             Train MSE: 0.001696  Test MSE: 0.001507  (6.94% train improvement, grid=5)
-Cycle 21:             Train MSE: 0.001581  Test MSE: 0.001403  (6.76% train improvement, grid=5)
+Cycle 21:             Train MSE: 0.001581  Test MSE: 0.001404  (6.76% train improvement, grid=5)
 Cycle 22:             Train MSE: 0.001477  Test MSE: 0.001310  (6.59% train improvement, grid=5)
-Cycle 23:             Train MSE: 0.001382  Test MSE: 0.001224  (6.41% train improvement, grid=5)
+Cycle 23:             Train MSE: 0.001382  Test MSE: 0.001225  (6.42% train improvement, grid=5)
 Cycle 24:             Train MSE: 0.001296  Test MSE: 0.001147  (6.25% train improvement, grid=5)
 Cycle 25:             Train MSE: 0.001217  Test MSE: 0.001076  (6.08% train improvement, grid=5)
 Cycle 26:             Train MSE: 0.001145  Test MSE: 0.001012  (5.91% train improvement, grid=5)
 Cycle 27:             Train MSE: 0.001079  Test MSE: 0.000953  (5.74% train improvement, grid=5)
-Cycle 28:             Train MSE: 0.001019  Test MSE: 0.000899  (5.58% train improvement, grid=5)
+Cycle 28:             Train MSE: 0.001019  Test MSE: 0.000899  (5.57% train improvement, grid=5)
 Cycle 29:             Train MSE: 0.000964  Test MSE: 0.000850  (5.41% train improvement, grid=5)
-Cycle 30:             Train MSE: 0.000913  Test MSE: 0.000805  (5.25% train improvement, grid=5)
+Cycle 30:             Train MSE: 0.000914  Test MSE: 0.000805  (5.25% train improvement, grid=5)
 Cycle 31:             Train MSE: 0.000867  Test MSE: 0.000764  (5.09% train improvement, grid=5)
-Cycle 32:             Train MSE: 0.000824  Test MSE: 0.000726  (4.94% train improvement, grid=5)
+Cycle 32:             Train MSE: 0.000824  Test MSE: 0.000726  (4.93% train improvement, grid=5)
 Cycle 33:             Train MSE: 0.000785  Test MSE: 0.000691  (4.78% train improvement, grid=5)
-Cycle 34:             Train MSE: 0.000748  Test MSE: 0.000658  (4.63% train improvement, grid=5)
-Cycle 35:             Train MSE: 0.000715  Test MSE: 0.000629  (4.49% train improvement, grid=5)
-Cycle 36:             Train MSE: 0.000684  Test MSE: 0.000601  (4.34% train improvement, grid=5)
+Cycle 34:             Train MSE: 0.000748  Test MSE: 0.000659  (4.63% train improvement, grid=5)
+Cycle 35:             Train MSE: 0.000715  Test MSE: 0.000629  (4.48% train improvement, grid=5)
+Cycle 36:             Train MSE: 0.000684  Test MSE: 0.000602  (4.34% train improvement, grid=5)
 Cycle 37:             Train MSE: 0.000655  Test MSE: 0.000576  (4.21% train improvement, grid=5)
 Cycle 38:             Train MSE: 0.000628  Test MSE: 0.000553  (4.07% train improvement, grid=5)
-Cycle 39:             Train MSE: 0.000604  Test MSE: 0.000531  (3.95% train improvement, grid=5)
+Cycle 39:             Train MSE: 0.000604  Test MSE: 0.000531  (3.94% train improvement, grid=5)
 Cycle 40:             Train MSE: 0.000581  Test MSE: 0.000511  (3.82% train improvement, grid=5)
 Cycle 41:             Train MSE: 0.000559  Test MSE: 0.000492  (3.70% train improvement, grid=5)
 Cycle 42:             Train MSE: 0.000539  Test MSE: 0.000474  (3.58% train improvement, grid=5)
 Cycle 43:             Train MSE: 0.000520  Test MSE: 0.000458  (3.47% train improvement, grid=5)
 Cycle 44:             Train MSE: 0.000503  Test MSE: 0.000443  (3.36% train improvement, grid=5)
-Cycle 45:             Train MSE: 0.000486  Test MSE: 0.000428  (3.26% train improvement, grid=5)
+Cycle 45:             Train MSE: 0.000487  Test MSE: 0.000429  (3.25% train improvement, grid=5)
 Cycle 46:             Train MSE: 0.000471  Test MSE: 0.000415  (3.16% train improvement, grid=5)
 Cycle 47:             Train MSE: 0.000457  Test MSE: 0.000403  (3.06% train improvement, grid=5)
 Cycle 48:             Train MSE: 0.000443  Test MSE: 0.000391  (2.97% train improvement, grid=5)
-Cycle 49:             Train MSE: 0.000430  Test MSE: 0.000380  (2.89% train improvement, grid=5)
+Cycle 49:             Train MSE: 0.000430  Test MSE: 0.000380  (2.88% train improvement, grid=5)
 Cycle 50:             Train MSE: 0.000418  Test MSE: 0.000369  (2.80% train improvement, grid=5)
-Cycle 51:             Train MSE: 0.000407  Test MSE: 0.000359  (2.72% train improvement, grid=5)
-Cycle 52:             Train MSE: 0.000396  Test MSE: 0.000350  (2.64% train improvement, grid=5)
+Cycle 51:             Train MSE: 0.000407  Test MSE: 0.000360  (2.72% train improvement, grid=5)
+Cycle 52:             Train MSE: 0.000396  Test MSE: 0.000350  (2.65% train improvement, grid=5)
 Cycle 53:             Train MSE: 0.000386  Test MSE: 0.000341  (2.57% train improvement, grid=5)
 Cycle 54:             Train MSE: 0.000376  Test MSE: 0.000333  (2.50% train improvement, grid=5)
 Cycle 55:             Train MSE: 0.000367  Test MSE: 0.000325  (2.44% train improvement, grid=5)
@@ -404,14 +404,14 @@ Cycle 56:             Train MSE: 0.000358  Test MSE: 0.000318  (2.37% train impr
 Cycle 57:             Train MSE: 0.000350  Test MSE: 0.000310  (2.31% train improvement, grid=5)
 Cycle 58:             Train MSE: 0.000342  Test MSE: 0.000304  (2.26% train improvement, grid=5)
 Cycle 59:             Train MSE: 0.000335  Test MSE: 0.000297  (2.20% train improvement, grid=5)
-Cycle 60:             Train MSE: 0.000327  Test MSE: 0.000291  (2.15% train improvement, grid=5)
+Cycle 60:             Train MSE: 0.000328  Test MSE: 0.000291  (2.15% train improvement, grid=5)
 Cycle 61:             Train MSE: 0.000321  Test MSE: 0.000285  (2.10% train improvement, grid=5)
 Cycle 62:             Train MSE: 0.000314  Test MSE: 0.000279  (2.05% train improvement, grid=5)
 Cycle 63:             Train MSE: 0.000308  Test MSE: 0.000274  (2.00% train improvement, grid=5)
 Cycle 64:             Train MSE: 0.000302  Test MSE: 0.000269  (1.96% train improvement, grid=5)
-Cycle 65:             Train MSE: 0.000296  Test MSE: 0.000264  (1.92% train improvement, grid=5)
-Cycle 66:             Train MSE: 0.000290  Test MSE: 0.000259  (1.88% train improvement, grid=5)
-Cycle 67:             Train MSE: 0.000285  Test MSE: 0.000254  (1.84% train improvement, grid=5)
+Cycle 65:             Train MSE: 0.000296  Test MSE: 0.000264  (1.91% train improvement, grid=5)
+Cycle 66:             Train MSE: 0.000290  Test MSE: 0.000259  (1.87% train improvement, grid=5)
+Cycle 67:             Train MSE: 0.000285  Test MSE: 0.000255  (1.83% train improvement, grid=5)
 Cycle 68:             Train MSE: 0.000280  Test MSE: 0.000250  (1.80% train improvement, grid=5)
 Cycle 69:             Train MSE: 0.000275  Test MSE: 0.000246  (1.76% train improvement, grid=5)
 Cycle 70:             Train MSE: 0.000270  Test MSE: 0.000242  (1.73% train improvement, grid=5)
@@ -419,42 +419,42 @@ Cycle 71:             Train MSE: 0.000266  Test MSE: 0.000238  (1.69% train impr
 Cycle 72:             Train MSE: 0.000261  Test MSE: 0.000234  (1.66% train improvement, grid=5)
 Cycle 73:             Train MSE: 0.000257  Test MSE: 0.000230  (1.63% train improvement, grid=5)
 Cycle 74:             Train MSE: 0.000253  Test MSE: 0.000227  (1.60% train improvement, grid=5)
-Cycle 75:             Train MSE: 0.000249  Test MSE: 0.000223  (1.57% train improvement, grid=5)
+Cycle 75:             Train MSE: 0.000249  Test MSE: 0.000224  (1.57% train improvement, grid=5)
 Cycle 76:             Train MSE: 0.000245  Test MSE: 0.000220  (1.54% train improvement, grid=5)
-Cycle 77:             Train MSE: 0.000241  Test MSE: 0.000217  (1.52% train improvement, grid=5)
+Cycle 77:             Train MSE: 0.000241  Test MSE: 0.000217  (1.51% train improvement, grid=5)
 Cycle 78:             Train MSE: 0.000238  Test MSE: 0.000214  (1.49% train improvement, grid=5)
 Cycle 79:             Train MSE: 0.000234  Test MSE: 0.000211  (1.46% train improvement, grid=5)
 Cycle 80:             Train MSE: 0.000231  Test MSE: 0.000208  (1.44% train improvement, grid=5)
-Cycle 81:             Train MSE: 0.000228  Test MSE: 0.000205  (1.42% train improvement, grid=5)
-Cycle 82:             Train MSE: 0.000224  Test MSE: 0.000202  (1.39% train improvement, grid=5)
-Cycle 83:             Train MSE: 0.000221  Test MSE: 0.000200  (1.37% train improvement, grid=5)
-Cycle 84:             Train MSE: 0.000218  Test MSE: 0.000197  (1.35% train improvement, grid=5)
-Cycle 85:             Train MSE: 0.000216  Test MSE: 0.000195  (1.33% train improvement, grid=5)
-Cycle 86:             Train MSE: 0.000213  Test MSE: 0.000192  (1.31% train improvement, grid=5)
+Cycle 81:             Train MSE: 0.000228  Test MSE: 0.000205  (1.41% train improvement, grid=5)
+Cycle 82:             Train MSE: 0.000225  Test MSE: 0.000203  (1.39% train improvement, grid=5)
+Cycle 83:             Train MSE: 0.000222  Test MSE: 0.000200  (1.37% train improvement, grid=5)
+Cycle 84:             Train MSE: 0.000219  Test MSE: 0.000197  (1.35% train improvement, grid=5)
+Cycle 85:             Train MSE: 0.000216  Test MSE: 0.000195  (1.32% train improvement, grid=5)
+Cycle 86:             Train MSE: 0.000213  Test MSE: 0.000192  (1.30% train improvement, grid=5)
 Cycle 87:             Train MSE: 0.000210  Test MSE: 0.000190  (1.28% train improvement, grid=5)
 Cycle 88:             Train MSE: 0.000207  Test MSE: 0.000188  (1.26% train improvement, grid=5)
-Cycle 89:             Train MSE: 0.000205  Test MSE: 0.000185  (1.25% train improvement, grid=5)
+Cycle 89:             Train MSE: 0.000205  Test MSE: 0.000186  (1.24% train improvement, grid=5)
 Cycle 90:             Train MSE: 0.000202  Test MSE: 0.000183  (1.23% train improvement, grid=5)
 Cycle 91:             Train MSE: 0.000200  Test MSE: 0.000181  (1.21% train improvement, grid=5)
-Cycle 92:             Train MSE: 0.000197  Test MSE: 0.000179  (1.19% train improvement, grid=5)
+Cycle 92:             Train MSE: 0.000198  Test MSE: 0.000179  (1.19% train improvement, grid=5)
 Cycle 93:             Train MSE: 0.000195  Test MSE: 0.000177  (1.17% train improvement, grid=5)
-Cycle 94:             Train MSE: 0.000193  Test MSE: 0.000175  (1.16% train improvement, grid=5)
+Cycle 94:             Train MSE: 0.000193  Test MSE: 0.000175  (1.15% train improvement, grid=5)
 Cycle 95:             Train MSE: 0.000191  Test MSE: 0.000173  (1.14% train improvement, grid=5)
-Cycle 96:             Train MSE: 0.000188  Test MSE: 0.000171  (1.12% train improvement, grid=5)
-Cycle 97:             Train MSE: 0.000186  Test MSE: 0.000170  (1.11% train improvement, grid=5)
-Cycle 98:             Train MSE: 0.000184  Test MSE: 0.000168  (1.09% train improvement, grid=5)
-Cycle 99:             Train MSE: 0.000182  Test MSE: 0.000166  (1.07% train improvement, grid=5)
-Cycle 100:             Train MSE: 0.000180  Test MSE: 0.000165  (1.06% train improvement, grid=5)
+Cycle 96:             Train MSE: 0.000189  Test MSE: 0.000172  (1.12% train improvement, grid=5)
+Cycle 97:             Train MSE: 0.000187  Test MSE: 0.000170  (1.10% train improvement, grid=5)
+Cycle 98:             Train MSE: 0.000185  Test MSE: 0.000168  (1.09% train improvement, grid=5)
+Cycle 99:             Train MSE: 0.000183  Test MSE: 0.000166  (1.07% train improvement, grid=5)
+Cycle 100:             Train MSE: 0.000181  Test MSE: 0.000165  (1.06% train improvement, grid=5)
 Cycle 101:             Train MSE: 0.000179  Test MSE: 0.000163  (1.04% train improvement, grid=5)
 Cycle 102:             Train MSE: 0.000177  Test MSE: 0.000161  (1.03% train improvement, grid=5)
-Cycle 103:             Train MSE: 0.000175  Test MSE: 0.000160  (1.02% train improvement, grid=5)
+Cycle 103:             Train MSE: 0.000175  Test MSE: 0.000160  (1.01% train improvement, grid=5)
 Cycle 104:             Train MSE: 0.000173  Test MSE: 0.000158  (1.00% train improvement, grid=5)
-Cycle 105:             Train MSE: 0.000171  Test MSE: 0.000157  (0.99% train improvement, grid=5)
+Cycle 105:             Train MSE: 0.000172  Test MSE: 0.000157  (0.99% train improvement, grid=5)
 
-Final train MSE: 0.000171
+Final train MSE: 0.000172
 Final test  MSE: 0.000157
 Final gridSize: 5
-Generalisation gap: -8.58%   (test MSE - train MSE) / train MSE * 100
+Generalisation gap: -8.57%   (test MSE - train MSE) / train MSE * 100
 
 [Weights Export]
   Layer 1: 2 edges, grid=5, order=3

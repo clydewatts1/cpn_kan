@@ -1,0 +1,9 @@
+{
+  "gopls": {
+    "staticcheck": true,
+    "usePlaceholders": true,
+    "completeUnimported": true
+  },
+  "go.lintOnSave": "package",
+  "go.toolsManagement.autoUpdate": true
+}

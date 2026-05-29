@@ -1,0 +1,25 @@
+{
+  "blueprint": {
+    "name": "f1_additive_2_1",
+    "description": "KAN-CPN benchmark config for f1 additive (2-\u003e1)",
+    "version": "1.0"
+  },
+  "prefix": "f1_additive_2_1",
+  "dataset": "data/data_f1_additive_2_1_train.csv",
+  "test_dataset": "data/data_f1_additive_2_1_test.csv",
+  "total_rows": 4000,
+  "initial_grid_size": 5,
+  "final_grid_size": 5,
+  "order": 3,
+  "learning_rate": 0.0001,
+  "max_cycles": 600,
+  "min_cycles": 5,
+  "convergence_eps": 0.01,
+  "max_grid_size": 5,
+  "min_grid_size": 5,
+  "lr_scale_on_extend": 0.5,
+  "reduce_threshold": 0.4,
+  "grid_cooldown_cycles": 20,
+  "total_cycles": 105,
+  "converged": true
+}
