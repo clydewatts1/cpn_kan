@@ -1,3 +1,4 @@
+// Package main contains the CPN engine implementation.
 package main
 
 import (
@@ -40,6 +41,7 @@ type Place[T any] struct {
 	Capacity int
 }
 
+// NewPlace creates a named FIFO place with the requested channel capacity.
 func NewPlace[T any](name string, capacity int) *Place[T] {
 	return &Place[T]{
 		Name:     name,
@@ -117,9 +119,10 @@ func (e *EdgeTransition[T]) Run(ctx context.Context, wg *sync.WaitGroup) {
 // transition to change payload type.
 //
 // Example:
-//   errTok := MapToken(predTok, func(p ForwardPayload) ErrorPayload {
-//       return ErrorPayload{Errors: computeErrors(p.Y, ...)}
-//   })
+//
+//	errTok := MapToken(predTok, func(p ForwardPayload) ErrorPayload {
+//	    return ErrorPayload{Errors: computeErrors(p.Y, ...)}
+//	})
 func MapToken[T, U any](tok Token[T], f func(T) U) Token[U] {
 	return Token[U]{
 		BatchID:  tok.BatchID,
@@ -136,4 +139,6 @@ func (p *Place[T]) MustPut(tok Token[T]) {
 }
 
 // SentinelErrNetworkClosed indicates the network has shut down cleanly.
+//
+//nolint:revive // Keep name as specified by the Phase 1 contract.
 var SentinelErrNetworkClosed = fmt.Errorf("network closed")
