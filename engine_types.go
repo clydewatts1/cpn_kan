@@ -1,176 +1,139 @@
 package main
 
-// engine_types.go — Generic Primitives for the Cosaint / cpn_kan Forward Data Path
-//
-// These types are ADDITIVE. They live alongside the existing concrete Envelope,
-// Place-goroutines and request-reply channels WITHOUT replacing them.
-//
-// Which types live here vs core_structures.go?
-//
-//   core_structures.go  — concrete protocol messages: Envelope, TokenRequest,
-//                         WeightReadRequest, WeightUpdateRequest, ErrorToken, etc.
-//                         These own the two-phase commit protocol and backprop path.
-//
-//   engine_types.go     — generic FIFO pipes: DataEnvelope[T], DataPlace[T],
-//                         EdgeTransition[T].  These own the forward data-flow path.
-//
-// BEGINNER GO NOTE: The [T any] syntax is a "type parameter". When you write
-// NewDataPlace[KanBatch]("P1", 100), the Go 1.26 compiler produces a concrete
-// struct that uses KanBatch everywhere T appears. This process is called
-// "monomorphization" — the compiler writes the typed code for you so there is
-// zero interface overhead (no boxing, no heap allocations for dispatch).
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+)
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. DATA ENVELOPE
+// Token is the universal carrier for the CPN data path.
 //
-// DataEnvelope[T] is the carrier token for the generic forward data path.
-// It deliberately preserves TraceID (uint64, same type as the existing Envelope)
-// so that when T2_StamperTransition fans out batches into individual scalar
-// Envelopes it can copy the same TraceID without a type conversion.
+// A scalar is a Token with len(TraceIDs)==1. A batch is a Token with
+// len(TraceIDs)==N. The same code paths handle both — there is no
+// separate "scalar mode" anywhere in the engine.
 //
-// Why not reuse the existing Envelope?
-//   The existing Envelope stores X []float64 and Y []float64 directly.
-//   A generic Envelope would require changing every field access in 20+ files.
-//   DataEnvelope[T] is a clean addition that owns the new batched path only.
-// ─────────────────────────────────────────────────────────────────────────────
-type DataEnvelope[T any] struct {
-	// TraceID is a unique identifier stamped by T2 after fan-out.
-	// For batch tokens arriving at T2, TraceID is set to 0 and is assigned
-	// per-sample during fan-out.
-	TraceID uint64
-
-	// Priority allows future reptilian-override routing.
-	//   0 = Standard forward-pass token
-	//   1 = High-priority override (reserved for future use)
-	Priority int
-
-	// Payload is the strongly-typed data this token carries.
-	// The compiler generates a dedicated struct for whatever T is — no interface{}.
-	Payload T
+// The Payload type parameter T strongly types each arc in the net at
+// compile time. The compiler monomorphises everything; there is zero
+// interface dispatch overhead.
+//
+// IMMUTABILITY: A Token is logically immutable once published to a
+// Place. Transitions that change a token's payload MUST allocate
+// fresh slices for the new payload — never mutate the incoming one.
+// Other goroutines may hold references.
+type Token[T any] struct {
+	BatchID  uint64
+	TraceIDs []uint64
+	Payload  T
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. DATA PLACE
-//
-// DataPlace[T] is a simple, stateless FIFO channel wrapper.
-// It is appropriate for pipeline stages where NO two-phase commit or internal
-// vault is needed (i.e., the place does not need to "peek" without consuming).
-//
-// DO NOT use DataPlace[T] as a replacement for the actor-based Places:
-//   P_W_SplineWeightPlace  — needs weight snapshots and GridExtendRequests
-//   P_Loss_LossPlace       — needs peek/consume for concurrent T7 workers
-//   P_Grad_GradientPlace   — needs peek/consume for gradient fan-in
-//   P4_AggregationPlace    — needs fan-in accumulation per TraceID
-//   P_H_HiddenPlace        — needs peek/consume per TraceID
-//
-// DataPlace[T] is currently used for:
-//   P1_RawDataPlace → replaced by *DataPlace[KanBatch] (see P1_RawDataPlace.go)
-//
-// BEGINNER GO NOTE: make(chan DataEnvelope[T], capacity) creates a buffered channel.
-// A buffered channel can hold `capacity` tokens without the sender blocking.
-// This is the backpressure knob: a full channel pauses T1 without any lock code.
-// ─────────────────────────────────────────────────────────────────────────────
-type DataPlace[T any] struct {
-	// Name is used in logs and diagnostics to identify which place produced output.
-	Name string
+// Size returns the number of samples in this token.
+// For B=1 this is 1; for batched tokens it equals batch size.
+func (t Token[T]) Size() int { return len(t.TraceIDs) }
 
-	// Queue is the underlying buffered channel. All tokens flow through here.
-	Queue chan DataEnvelope[T]
-
-	// Capacity records the channel buffer size for observability and tuning.
+// Place is a simple typed FIFO. It is the default Place implementation
+// after the refactor — only places that own mutable state (P_W) remain
+// as actor goroutines with their own protocols.
+type Place[T any] struct {
+	Name     string
+	Queue    chan Token[T]
 	Capacity int
 }
 
-// NewDataPlace constructs and initializes a named, buffered DataPlace.
-//
-// Parameters:
-//   name     — human-readable label, e.g., "P1_RawData"
-//   capacity — channel buffer depth; tune this for throughput vs memory trade-off
-func NewDataPlace[T any](name string, capacity int) *DataPlace[T] {
-	return &DataPlace[T]{
+func NewPlace[T any](name string, capacity int) *Place[T] {
+	return &Place[T]{
 		Name:     name,
-		Queue:    make(chan DataEnvelope[T], capacity),
+		Queue:    make(chan Token[T], capacity),
 		Capacity: capacity,
 	}
 }
 
-// Put deposits a token into the Place's buffer.
-// If the buffer is full this call blocks the caller goroutine, providing
-// natural backpressure without any explicit lock or mutex.
-func (p *DataPlace[T]) Put(env DataEnvelope[T]) {
-	p.Queue <- env
-}
-
-// Take removes and returns the next token from the Place's buffer.
-// If the buffer is empty this call blocks until a producer adds a token.
-// This is the CPN "firing precondition": a transition fires only when its
-// input place holds a token.
-func (p *DataPlace[T]) Take() DataEnvelope[T] {
-	return <-p.Queue
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. EDGE TRANSITION
-//
-// EdgeTransition[T] is a stateless, generic goroutine actor.
-// It loops forever: Take → Logic(payload) → Put.
-//
-// The `Logic func(T) T` field is a first-class function (a function stored as
-// a value). This is how domain-specific math (B-spline evaluation, LUT lookup,
-// normalization, etc.) is injected without the Transition knowing anything
-// about the math. The Transition owns ONLY the channel routing.
-//
-// CRITICAL IMMUTABILITY RULE:
-// The Logic function MUST allocate a new T for its return value.
-// It must NEVER mutate the incoming Payload in place. Concurrent edge goroutines
-// may be reading from the same upstream batch; an in-place mutation would
-// cause a data race with zero compile-time warning.
-//
-// BEGINNER GO NOTE: This goroutine is started with `go edge.FireLoop()`.
-// Once running it parks on `t.In.Take()` whenever the input channel is empty,
-// consuming zero CPU while waiting. Go's scheduler handles this automatically.
-// ─────────────────────────────────────────────────────────────────────────────
-type EdgeTransition[T any] struct {
-	// Name identifies this actor in logs.
-	Name string
-
-	// In is the upstream DataPlace this transition consumes tokens from.
-	In *DataPlace[T]
-
-	// Out is the downstream DataPlace this transition deposits results into.
-	Out *DataPlace[T]
-
-	// Logic is the injected domain function.
-	// It receives an immutable payload, computes a result, and returns a NEW value.
-	// Examples:
-	//   - KanBatch normalization (scale []float64 values to [0,1])
-	//   - Batch pre-processing (mean subtraction, unit-variance scaling)
-	//   - Future: vectorized B-spline evaluation over a whole batch
-	Logic func(T) T
-}
-
-// FireLoop is the goroutine entry point for an EdgeTransition.
-// Call it with: go myEdge.FireLoop()
-//
-// The loop is intentionally infinite. To shut it down cleanly in production,
-// close the input DataPlace's Queue channel — Take() will return the zero value
-// of T, which the Logic function should handle as a shutdown signal.
-// A production implementation would also accept a context.Context for graceful
-// cancellation (per the AGENTS.md project rule).
-func (t *EdgeTransition[T]) FireLoop() {
-	for {
-		// Step 1: Block until the upstream place has a token.
-		incoming := t.In.Take()
-
-		// Step 2: Run the injected math with zero interface overhead.
-		// The compiler has already generated a concrete version of Logic for this T.
-		resultPayload := t.Logic(incoming.Payload)
-
-		// Step 3: Forward the result, preserving routing metadata.
-		t.Out.Put(DataEnvelope[T]{
-			TraceID:  incoming.TraceID,
-			Priority: incoming.Priority,
-			Payload:  resultPayload,
-		})
+// Put deposits a token. Blocks if the buffer is full — natural backpressure.
+func (p *Place[T]) Put(ctx context.Context, tok Token[T]) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case p.Queue <- tok:
+		return nil
 	}
 }
+
+// Take pulls the next token. Blocks until one arrives or context is cancelled.
+// Returns (zero, false) when the queue is closed and drained.
+func (p *Place[T]) Take(ctx context.Context) (Token[T], bool, error) {
+	select {
+	case <-ctx.Done():
+		var zero Token[T]
+		return zero, false, ctx.Err()
+	case tok, ok := <-p.Queue:
+		return tok, ok, nil
+	}
+}
+
+// Close shuts the inbound queue. Downstream Take will drain remaining
+// tokens then return ok=false.
+func (p *Place[T]) Close() { close(p.Queue) }
+
+// EdgeTransition is a stateless worker that maps Token[T] → Token[T]
+// via an injected Logic function. Used for transitions that do not
+// change the payload type (e.g. normalisation passes).
+//
+// For transitions that change payload type (forward → error, etc.),
+// use a free function with MapToken instead.
+type EdgeTransition[T any] struct {
+	Name  string
+	In    *Place[T]
+	Out   *Place[T]
+	Logic func(Token[T]) Token[T]
+}
+
+// Run is the goroutine entry point.
+// Call: go edge.Run(ctx, wg)
+//
+// Loop terminates when:
+//   - ctx is cancelled, OR
+//   - In.Queue is closed and drained.
+func (e *EdgeTransition[T]) Run(ctx context.Context, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		tok, ok, err := e.In.Take(ctx)
+		if err != nil {
+			slog.Info("edge shutting down", "edge", e.Name, "reason", err)
+			return
+		}
+		if !ok {
+			slog.Info("edge shutting down", "edge", e.Name, "reason", "input closed")
+			return
+		}
+		if err := e.Out.Put(ctx, e.Logic(tok)); err != nil {
+			slog.Info("edge shutting down", "edge", e.Name, "reason", err)
+			return
+		}
+	}
+}
+
+// MapToken transforms a Token of one payload type to a Token of another,
+// preserving BatchID and TraceIDs. This is the canonical way for a
+// transition to change payload type.
+//
+// Example:
+//   errTok := MapToken(predTok, func(p ForwardPayload) ErrorPayload {
+//       return ErrorPayload{Errors: computeErrors(p.Y, ...)}
+//   })
+func MapToken[T, U any](tok Token[T], f func(T) U) Token[U] {
+	return Token[U]{
+		BatchID:  tok.BatchID,
+		TraceIDs: tok.TraceIDs, // safe to share — TraceIDs is logically immutable
+		Payload:  f(tok.Payload),
+	}
+}
+
+// MustPut is a convenience wrapper for places where context cancellation
+// is impossible (e.g. inside Logic functions that are not goroutine entry
+// points). Use sparingly — prefer the ctx-aware Put.
+func (p *Place[T]) MustPut(tok Token[T]) {
+	p.Queue <- tok
+}
+
+// SentinelErrNetworkClosed indicates the network has shut down cleanly.
+var SentinelErrNetworkClosed = fmt.Errorf("network closed")
