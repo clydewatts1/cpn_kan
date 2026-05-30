@@ -873,6 +873,10 @@ func runTrainingCycle(
 	pHRequests := make([][]chan TokenRequest, len(layers)-2)
 	pHVaultIngress := make([][]chan Envelope, len(layers)-2)
 	pHVaultRequests := make([][]chan TokenRequest, len(layers)-2)
+	// PHASE C.3: DELETE — pHVaultIngress and pHVaultRequests are no longer
+	// used (replaced by phVault BroadcastPlace below). Slices retained
+	// until P_H is also migrated and TokenRequest cleanup happens.
+	phVault := make([][]*BroadcastPlace[ForwardPayload], len(layers)-2)
 	pGradIngress := make([]chan GradientToken, len(layers)-2)
 	pGradRequests := make([]chan GradientRequest, len(layers)-2)
 
@@ -882,6 +886,7 @@ func runTrainingCycle(
 		pHRequests[l-1] = make([]chan TokenRequest, dim)
 		pHVaultIngress[l-1] = make([]chan Envelope, dim)
 		pHVaultRequests[l-1] = make([]chan TokenRequest, dim)
+		phVault[l-1] = make([]*BroadcastPlace[ForwardPayload], dim)
 		pGradIngress[l-1] = make(chan GradientToken, 20)
 		pGradRequests[l-1] = make(chan GradientRequest, 20)
 
@@ -890,10 +895,21 @@ func runTrainingCycle(
 			pHRequests[l-1][node] = make(chan TokenRequest, 20)
 			pHVaultIngress[l-1][node] = make(chan Envelope, 20)
 			pHVaultRequests[l-1][node] = make(chan TokenRequest, 20)
+			// numConsumers for the vault equals the fan-out to the next layer.
+			numVaultConsumers := layers[l+1]
+			phVault[l-1][node] = NewBroadcastPlace[ForwardPayload](
+				fmt.Sprintf("phVault[%d][%d]", l-1, node),
+				20,
+				numVaultConsumers,
+			)
+			go phVault[l-1][node].Run(context.Background())
 
 			// Spawn Place actors
 			go P_H_HiddenPlace(node, pHIngress[l-1][node], pHRequests[l-1][node], layers[l-1], layers[l+1])
-			go P_H_VaultPlace(node, pHVaultIngress[l-1][node], pHVaultRequests[l-1][node], layers[l+1])
+			// SESSION C.2a: P_H_VaultPlace actor is no longer launched.
+			// Backprop edges now read basis vectors from phVault[l-1][node]
+			// via BroadcastPlace subscribers.
+			// go P_H_VaultPlace(node, pHVaultIngress[l-1][node], pHVaultRequests[l-1][node], layers[l+1])
 		}
 
 		go P_Grad_GradientPlace(pGradIngress[l-1], pGradRequests[l-1], layers[l+1], layers[l-1])
@@ -943,13 +959,18 @@ func runTrainingCycle(
 					vaultIng = pHVaultIngress[l-1][i]
 				}
 
+				var vaultBcast *BroadcastPlace[ForwardPayload]
+				if vaultIng != nil {
+					vaultBcast = phVault[l-1][i]
+				}
+
 				wg.Add(1)
 				if mode == "lut" {
 					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, vaultBcast, totalRows, &wg)
 				} else {
 					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, vaultBcast, totalRows, &wg)
 				}
 			}
 		}
@@ -960,6 +981,12 @@ func runTrainingCycle(
 
 	// Spawn Backprop edge transitions:
 	layer1BasisSub := 0
+	// Track subscriber index per phVault — each backprop edge for layer l
+	// gets a distinct subscriber slot on the vault at layer l-1.
+	phVaultSubCounters := make([][]int, len(layers)-2)
+	for ll := range phVaultSubCounters {
+		phVaultSubCounters[ll] = make([]int, layers[ll+1])
+	}
 	for l := len(layers) - 2; l >= 0; l-- {
 		inDim := layers[l]
 		outDim := layers[l+1]
@@ -986,7 +1013,10 @@ func runTrainingCycle(
 					layer1BasisSub++
 					inputIndex = i
 				} else {
-					basisReq = pHVaultRequests[l-1][i]
+					// SESSION C.2a: read basis from phVault BroadcastPlace subscriber.
+					// PHASE C.3: DELETE the pHVaultRequests fallback branch.
+					basisStream = phVault[l-1][i].Subscriber(phVaultSubCounters[l-1][i])
+					phVaultSubCounters[l-1][i]++
 					inputIndex = 0
 				}
 
@@ -1011,7 +1041,6 @@ func runTrainingCycle(
 			}
 		}
 	}
-
 	wg.Wait()
 
 	if t1Err := <-t1ErrCh; t1Err != nil {

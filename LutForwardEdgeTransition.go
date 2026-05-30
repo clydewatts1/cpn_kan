@@ -1,6 +1,9 @@
 package main
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 type LutForwardEdgeTransition struct {
 	fromIndex int
@@ -19,6 +22,7 @@ func (t *LutForwardEdgeTransition) Run(
 	pwReads chan<- WeightReadRequest,
 	dstIngress chan<- Envelope,
 	vaultIngress chan<- Envelope,
+	vaultBroadcast *BroadcastPlace[ForwardPayload],
 	totalExpected int,
 	wg *sync.WaitGroup,
 ) {
@@ -81,6 +85,20 @@ func (t *LutForwardEdgeTransition) Run(
 				X:              []float64{x},
 				Y:              token.Y,
 			}
+		}
+		if vaultBroadcast != nil {
+			// SESSION C.2a: write basis vector into the new BroadcastPlace.
+			// The Envelope path above is retained until Phase C.3 cleanup.
+			// We synthesise a Token[ForwardPayload] carrying one sample.
+			_ = vaultBroadcast.Put(context.Background(), Token[ForwardPayload]{
+				BatchID:  token.TraceID, // single-sample BatchID == TraceID for now
+				TraceIDs: []uint64{token.TraceID},
+				Payload: ForwardPayload{
+					X:              [][]float64{{x}},
+					Y:              token.Y,
+					FeatureIndices: []int{t.fromIndex},
+				},
+			})
 		}
 
 		dstIngress <- Envelope{
