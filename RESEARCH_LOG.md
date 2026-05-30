@@ -20,3 +20,21 @@ Implications:
 - Source 3 is now config-driven via batch_flush_ms.
 - The post-refactor engine should become substantially more deterministic
   than the current one, which improves reproducibility for research workflows.
+
+## 2026-05-30 — Potential memory leak in P_H_Vault during training
+
+Session C.0 audit (Step 6) revealed that all three backprop request types
+(ErrorRequest against P_Loss, GradientRequest against P_Grad, TokenRequest
+against P_H_Vault) use PeekOnly=true. P_H_Vault's read-count tracking is
+only decremented on non-peek reads. No non-peek consumer of P_H_Vault was
+identified in the audited code paths.
+
+Hypothesis: vault entries accumulate one per (TraceID × hidden node × layer)
+during training and are only released when the actor shuts down.
+
+Not blocking the current migration — Session C will replace the vault with
+a BroadcastPlace, where this leak cannot occur (every subscriber reads
+exactly once and channel closure handles cleanup). Worth verifying after
+migration whether memory usage drops.
+
+No action taken in Session C.0.
