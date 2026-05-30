@@ -54,6 +54,13 @@ If a brief specifies an approach, follow it exactly. Do not optimise for "make i
 
 If you believe the brief is wrong or suboptimal, **stop and surface the disagreement before changing code.** Write out what the brief asks for, what you propose instead, and why. Wait for human review.
 
+**Note on the relationship between Section 4.1 and Section 8.** Section 4.1 requires you to follow the brief. Section 8 requires you to refuse antipatterns. These work together, not against each other:
+
+- For requests that do **not** involve a Section 8 antipattern → follow the brief as written.
+- For requests that **do** involve a Section 8 antipattern → do not execute silently. Surface the conflict (Section 11.2 format), explain which antipattern is implicated, and wait for human review. A brief may legitimately override the antipattern with explicit justification (e.g. "yes, preserve this pointer-return because the legacy interface requires it") — but the override must be explicit, not assumed.
+
+The agent's job is to **make the conflict visible**, not to silently pick a side.
+
 ### 4.2 Foundation Before Functionality
 
 Each phase has a "definition of done" that includes both behavioural correctness AND structural cleanup (stubbing dead files, deleting obsolete types). **Passing regression tests is necessary but not sufficient.** A phase is complete only when every DoD checklist item is true.
@@ -64,10 +71,10 @@ If you finish the behavioural part but cannot complete the structural cleanup, s
 
 Before editing any file, open it and read the region you intend to change. State the current contents back, then state the intended change. Working from assumed contents has produced wrong edits in past sessions.
 
-Before any cross-file change, run a grep for affected symbols and confirm every call site. Example:
+Before any cross-file change, search for affected symbols and confirm every call site. Example (PowerShell on Windows):
 
-```bash
-grep -rn "ForwardEdgeTransition" *.go
+```powershell
+Select-String -Path *.go -Pattern "ForwardEdgeTransition"
 ```
 
 State the call-site list, then make the changes.
@@ -145,15 +152,18 @@ These are not negotiable.
 
 ## 8. Antipatterns to Refuse
 
-Refuse to **add** these patterns to the codebase, even if a brief seems to ask for them. Surface the conflict instead.
+Refuse to **add** these patterns to the codebase. If a brief seems to require one, surface the conflict per Section 4.1 — do not execute silently.
 
-**Important — preservation of existing legacy code:** Some patterns listed here exist in the codebase today because the refactor is incomplete (e.g. `TokenRequest`, field-union reply channels, scalar `Envelope` paths). Section 3 governs what is currently load-bearing and must be preserved. The rules below apply to **new code you write** and **code you modify**, not to legacy code you leave alone. If in doubt, Section 3 wins.
+**Important — preservation of existing legacy code:** Some patterns listed here exist in the codebase today because the refactor is incomplete (e.g. `TokenRequest`, field-union reply channels, scalar `Envelope` paths). Section 3 governs what is currently load-bearing and must be preserved. The rules below apply to **new code you write** and **code you modify in the regions you are editing**, not to legacy code you leave alone. If in doubt, Section 3 wins.
+
+**Scope of "modifying code":** "Code you modify" means lines you change, plus the immediately surrounding lines that share a logical block (the same function, the same comment block, the same struct definition). It does not mean "the whole file because you touched one line in it."
 
 1. **Educational "BEGINNER GO NOTE" or "Educational Comment for Beginner Go Programmers" blocks in production code.** These belong in `docs/` or a separate learning log, not in shipped Go files.
    - **Do not add new ones**, in any new code or modifications.
-   - **When you touch a file for other reasons**, also remove any existing educational comments in the regions you are editing. This is incidental cleanup — fine to combine with the primary change.
+   - **When you edit a region of an existing file**, remove any educational comments inside that region. This is incidental cleanup — fine to combine with the primary change.
    - **Do not open a file solely to strip these comments.** Standalone cleanup commits are out of scope unless explicitly briefed.
 2. **Field-union reply channels** (`ReplyToA` vs `ReplyToB` where the receiver checks which is non-nil). Use two distinct types or generics.
+   - **Carve-out:** `WeightReadRequest` (with `ReplyTo` and `ReplyToLut`) currently violates this rule and is listed in Section 5.4 as scheduled for deletion. Do not refactor it ad-hoc; its removal is planned phase work and any incidental cleanup attempt will conflict with that planning.
 3. **Bare goroutines with no cancellation context.** Always thread `ctx`.
 4. **`fmt.Printf` / `fmt.Println` for diagnostics.** Use `slog`.
 5. **Hardcoded magic numbers** for timing or sizing. Move to config.
@@ -176,24 +186,23 @@ Refuse to **add** these patterns to the codebase, even if a brief seems to ask f
 
 This codebase is **non-deterministic run-to-run** under identical config and seed. Bit-for-bit comparison is not a valid oracle. Use statistical equivalence via `baseline/check_regression.py`:
 
-```bash
-python baseline/check_regression.py \
-  results/f1_additive_2_1_train_predictions.csv \
-  results/f1_additive_2_1_test_predictions.csv \
-  results/f1_additive_2_1_mse_history.csv
+```powershell
+python ./baseline/check_regression.py ./results/f1_additive_2_1_train_predictions.csv ./results/f1_additive_2_1_test_predictions.csv ./results/f1_additive_2_1_mse_history.csv
 ```
 
 A phase passes regression if the script exits 0.
 
 After every phase commit, run all five:
 
-```bash
+```powershell
 go build ./...
 go vet ./...
 go test ./...
-golangci-lint run    # pre-existing debt OK; no new warnings on touched files
-python baseline/check_regression.py <three result files>
+golangci-lint run
+python ./baseline/check_regression.py <three result files>
 ```
+
+**`golangci-lint run` interpretation rule.** Pre-existing warnings in the codebase are tolerated as known debt — they do not block phase completion. **No new warnings may be introduced.** A warning is "new" if it appears on a line you added or modified in this phase's commits. To check, compare the lint output before your changes (from the previous phase's commit) with the lint output after; any added warning on touched lines is a blocker. Warnings on lines you did not touch, even if reported in a file you did touch, are pre-existing and do not block.
 
 All five must pass before declaring a phase complete.
 
@@ -237,7 +246,20 @@ If a brief assumes a state of the codebase that does not match what you find, **
 - Body: bullet list of files touched and a one-line reason each.
 - Never amend a commit that has been pushed to a shared branch.
 
-### 11.5 Reporting Format
+### 11.5 Shell Environment
+
+This repo is developed on Windows with PowerShell. When a brief includes Unix shell commands (`grep`, `cat`, `&&`, etc.), translate to PowerShell equivalents before executing:
+
+| Unix | PowerShell |
+|---|---|
+| `grep -n "pattern" *.go` | `Select-String -Path *.go -Pattern "pattern"` |
+| `cat file` | `Get-Content file` |
+| `cmd1 && cmd2` | `cmd1; if ($?) { cmd2 }` |
+| `cmd 2>&1` | `cmd 2>&1` (same) |
+
+Always paste both the command you actually ran AND its output, so reviewers can audit the translation.
+
+### 11.6 Reporting Format
 
 When reporting back, use this structure:
 
@@ -249,7 +271,7 @@ Verification output:
   - go build: <exit code>
   - go test:  <last 10 lines>
   - regression: <full output>
-  - grep <symbol>: <full output>
+  - Select-String <symbol>: <full output>
 
 Divergences from brief:
   - <none, or list each with reason>
