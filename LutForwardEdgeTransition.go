@@ -14,6 +14,7 @@ func NewLutForwardEdgeTransition(fromIndex, toIndex int, label string) *LutForwa
 }
 
 func (t *LutForwardEdgeTransition) Run(
+	srcStream <-chan Token[ForwardPayload],
 	srcRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	dstIngress chan<- Envelope,
@@ -28,29 +29,48 @@ func (t *LutForwardEdgeTransition) Run(
 
 	expectedID := uint64(1)
 	for {
-		srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
-		token := <-srcInbox
-		if token == nil { return }
+		var token *Envelope
+		if srcStream != nil {
+			streamTok, ok := <-srcStream
+			if !ok {
+				return
+			}
+			if len(streamTok.TraceIDs) == 0 || len(streamTok.Payload.X) == 0 || len(streamTok.Payload.Y) == 0 {
+				continue
+			}
+			token = &Envelope{
+				TraceID:        streamTok.TraceIDs[0],
+				FeatureIndices: []int{t.fromIndex},
+				X:              streamTok.Payload.X[0],
+				Y:              []float64{streamTok.Payload.Y[0]},
+			}
+		} else {
+			srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
+			token = <-srcInbox
+			if token == nil {
+				return
+			}
+		}
 
 		// Request the LUT snapshot
 		pwReads <- WeightReadRequest{ReplyToLut: pwInbox}
 		lw := <-pwInbox
 
 		x := token.X[0]
-		
+
 		// Educational Comment for Beginner Go Programmers:
 		// We calculate the multiplier using a bitwise shift (1 << lw.ScaleShift).
 		// Since lw.ScaleShift is a uint8 and we cannot shift float64 directly, we first
 		// convert it to int, compute the shift, and then convert to float64.
 		multiplier := float64(int(1 << lw.ScaleShift))
-		
+
 		// Convert continuous input x to quantized fixed-point integer
 		xInt := int32(x * multiplier)
-		
+
 		// Get index using pure integer lookup arithmetic
 		idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
 		phiValInt := lw.LUT[idx]
-		
+
 		// Scale the quantized integer activation back to continuous float64 representation
 		phiVal := float64(phiValInt) / multiplier
 
@@ -71,6 +91,8 @@ func (t *LutForwardEdgeTransition) Run(
 		}
 
 		expectedID++
-		if expectedID > uint64(totalExpected) { return }
+		if expectedID > uint64(totalExpected) {
+			return
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"flag"
@@ -344,7 +345,7 @@ func main() {
 				edgeConf := edgeMap[edgeID]
 				minX := domains[l][i].Min
 				maxX := domains[l][i].Max
-				
+
 				// Apply a 10% domain padding/safety margin
 				span := maxX - minX
 				if span <= 0 {
@@ -385,17 +386,17 @@ func main() {
 						edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 						siblings = append(siblings, initialW[edgeID])
 					}
-					
+
 					if len(siblings) > 1 {
 						// Extract weight vectors
 						var vecs [][]float64
 						for _, sw := range siblings {
 							vecs = append(vecs, sw.Weights)
 						}
-						
+
 						// Orthogonalise
 						orthoVecs := GramSchmidtOrthogonalize(vecs)
-						
+
 						// Write back
 						for i, sw := range siblings {
 							copy(sw.Weights, orthoVecs[i])
@@ -456,7 +457,7 @@ func main() {
 		for i := 0; i < inDim; i++ {
 			for j := 0; j < outDim; j++ {
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
-				
+
 				reads := make(chan WeightReadRequest, 20)
 				updates := make(chan WeightUpdateRequest, 20)
 				extends := make(chan GridExtendRequest, 1)
@@ -495,6 +496,7 @@ func main() {
 			cycle,
 			cfg.Training.MaxCycles,
 			cfg.Training.BatchSize, // Educational Comment: Dynamically pass the batch size from the blueprint configuration.
+			time.Duration(cfg.Training.BatchFlushMS)*time.Millisecond,
 			cfg.Data.TargetColIndex, // Pass targetColIndex to the training cycle.
 			cfg.Network.Layers,
 			edgeStates,
@@ -530,7 +532,6 @@ func main() {
 
 		trainMSEHistory[cycle] = trainMSE
 		gridSizeHistory[cycle] = currentGridSize
-
 
 		var testMSE float64
 		if testRows != nil {
@@ -808,6 +809,7 @@ func main() {
 func runTrainingCycle(
 	cycle, numCycles int,
 	batchSize int, // Educational Comment: The size of each micro-batch loaded from CSV. Passed from yaml config.
+	batchFlushInterval time.Duration,
 	targetColIndex int, // Index of the column containing the target (Y) value. If -1, defaults to the last column.
 	layers []int,
 	edges []ResolvedEdgeConfig,
@@ -827,11 +829,12 @@ func runTrainingCycle(
 
 	// p1Place is the generic buffered channel between T1 (CSV reader) and T2 (stamper).
 	p1Place := NewP1RawDataPlace(10)
+	t2Chan := make(chan Token[ForwardPayload], 10)
 
-	t1Chan := make(chan KanBatch, 10)
+	t1Chan := make(chan Token[ForwardPayload], 10)
 	t1ErrCh := make(chan error, 1) // buffered: T1 sends once, we read once
 	go func() {
-		err := T1_LoadCSVTransition(dataFilename, batchSize, targetColIndex, t1Chan)
+		err := T1_LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, batchFlushInterval, t1Chan)
 		// Close the channel so the bridge loop terminates.
 		close(t1Chan)
 		t1ErrCh <- err // send nil on success, or the error on failure
@@ -839,37 +842,30 @@ func runTrainingCycle(
 
 	// Bridge t1Chan to p1Place.Queue
 	go func() {
-		for batch := range t1Chan {
-			p1Place.Queue <- DataEnvelope[KanBatch]{
-				TraceID:  0,
-				Priority: 0,
-				Payload:  batch,
-			}
+		for tok := range t1Chan {
+			p1Place.Queue <- tok
 		}
 		// Close the destination queue so T2's range loop terminates after the last batch is drained.
 		close(p1Place.Queue)
 	}()
 
-	s2Ingress := make(chan Envelope, 10)
-	s2Requests := make(chan TokenRequest, 10)
-	go P2_SmartPlace(s2Ingress, s2Requests)
+	s2Place := NewPlace[ForwardPayload]("P2", 10)
+	go func() {
+		for tok := range t2Chan {
+			_ = s2Place.Put(context.Background(), tok)
+		}
+		s2Place.Close()
+	}()
 
-	s3Ingresses := make([]chan Envelope, layers[0])
-	s3Requests := make([]chan TokenRequest, layers[0])
+	s3Fanouts := make([]*BroadcastPlace[ForwardPayload], layers[0])
 	for i := 0; i < layers[0]; i++ {
-		s3Ingresses[i] = make(chan Envelope, 10)
-		s3Requests[i] = make(chan TokenRequest, 10)
-		go S3_SharedFeaturePlace(i, s3Ingresses[i], s3Requests[i], layers[1])
+		s3Fanouts[i] = NewBroadcastPlace[ForwardPayload](fmt.Sprintf("S3_%d", i), 10, layers[1])
+		go s3Fanouts[i].Run(context.Background())
 	}
 
-	s3IngressCast := make([]chan<- Envelope, len(s3Ingresses))
-	for i, ch := range s3Ingresses {
-		s3IngressCast[i] = ch
-	}
-
-	s10Ingress := make(chan Envelope, 20)
-	s10Requests := make(chan TokenRequest, 20)
-	go S10_TestDataPlace(s10Ingress, s10Requests)
+	layer1EdgeCount := layers[0] * layers[1]
+	s10Fanout := NewBroadcastPlace[ForwardPayload]("S10", 20, layer1EdgeCount)
+	go s10Fanout.Run(context.Background())
 
 	// Allocate hidden layer places slices:
 	// We need L-1 intermediate layer channels (index 0 to L-2).
@@ -915,10 +911,10 @@ func runTrainingCycle(
 
 	// Dynamic WaitGroup Adding & Spawn Forward transitions:
 	wg.Add(1)
-	go T2_StamperTransition(p1Place, s2Ingress, &wg)
+	go T2_StamperTransition(p1Place, t2Chan, &wg)
 
 	wg.Add(1)
-	go T3_SplitterTransition(s2Requests, s3IngressCast, s10Ingress, totalRows, &wg)
+	go T3_SplitterTransition(s2Place, s3Fanouts, s10Fanout, totalRows, &wg)
 
 	for l := 0; l < len(layers)-1; l++ {
 		inDim := layers[l]
@@ -928,8 +924,9 @@ func runTrainingCycle(
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 
 				var srcReq chan<- TokenRequest
+				var srcStream <-chan Token[ForwardPayload]
 				if l == 0 {
-					srcReq = s3Requests[i]
+					srcStream = s3Fanouts[i].Subscriber(j)
 				} else {
 					srcReq = pHRequests[l-1][i]
 				}
@@ -949,10 +946,10 @@ func runTrainingCycle(
 				wg.Add(1)
 				if mode == "lut" {
 					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
 				} else {
 					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, totalRows, &wg)
 				}
 			}
 		}
@@ -962,6 +959,7 @@ func runTrainingCycle(
 	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
 
 	// Spawn Backprop edge transitions:
+	layer1BasisSub := 0
 	for l := len(layers) - 2; l >= 0; l-- {
 		inDim := layers[l]
 		outDim := layers[l+1]
@@ -981,9 +979,11 @@ func runTrainingCycle(
 				}
 
 				var basisReq chan<- TokenRequest
+				var basisStream <-chan Token[ForwardPayload]
 				var inputIndex int
 				if l == 0 {
-					basisReq = s10Requests
+					basisStream = s10Fanout.Subscriber(layer1BasisSub)
+					layer1BasisSub++
 					inputIndex = i
 				} else {
 					basisReq = pHVaultRequests[l-1][i]
@@ -1003,10 +1003,10 @@ func runTrainingCycle(
 				wg.Add(1)
 				if mode == "lut" {
 					tBack := NewLutBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate)
-					go tBack.Run(pLossReq, pGradReq, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
+					go tBack.Run(pLossReq, pGradReq, basisStream, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
 				} else {
 					tBack := NewBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate, edgeConf.GridSize, edgeConf.Order)
-					go tBack.Run(pLossReq, pGradReq, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
+					go tBack.Run(pLossReq, pGradReq, basisStream, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradIng, totalRows, &wg)
 				}
 			}
 		}
@@ -1019,11 +1019,6 @@ func runTrainingCycle(
 	}
 
 	// Close all requests channels
-	close(s2Requests)
-	for _, ch := range s3Requests {
-		close(ch)
-	}
-	close(s10Requests)
 	for l := 0; l < len(layers)-2; l++ {
 		for _, ch := range pHRequests[l] {
 			close(ch)
@@ -1036,12 +1031,13 @@ func runTrainingCycle(
 	close(p4Requests)
 	close(pLossRequests)
 
-	// Close all ingress channels
-	close(s2Ingress)
-	for _, ch := range s3Ingresses {
-		close(ch)
+	// Close all typed fan-out inputs.
+	for _, bp := range s3Fanouts {
+		bp.Close()
 	}
-	close(s10Ingress)
+	s10Fanout.Close()
+
+	// Close all ingress channels
 	for l := 0; l < len(layers)-2; l++ {
 		for _, ch := range pHIngress[l] {
 			close(ch)
@@ -1060,9 +1056,9 @@ func runTrainingCycle(
 }
 
 type edgeLutWeightsExport struct {
-	MinX    float64   `json:"min_x"`
-	MaxX    float64   `json:"max_x"`
-	LUT     []float64 `json:"lut"`
+	MinX float64   `json:"min_x"`
+	MaxX float64   `json:"max_x"`
+	LUT  []float64 `json:"lut"`
 }
 
 type finalLutWeightsExport struct {

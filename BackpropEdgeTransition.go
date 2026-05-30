@@ -70,6 +70,7 @@ func (b *BackpropEdgeTransition) UpdateGridSize(newSize int) {
 func (b *BackpropEdgeTransition) Run(
 	pLossRequests chan<- ErrorRequest,
 	pGradRequests chan<- GradientRequest,
+	basisStream <-chan Token[ForwardPayload],
 	basisRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	pwUpdates chan<- WeightUpdateRequest,
@@ -113,12 +114,28 @@ func (b *BackpropEdgeTransition) Run(
 		}
 
 		// Step 2: read the value at which the basis functions must be re-evaluated.
-		// For layer 1 this is the original x feature from S10.
-		// For layer 2 this is the raw hidden activation h from the hidden vault.
-		basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
-		basisToken := <-basisInbox
-		if basisToken == nil {
-			return
+		// For layer 1 this comes from a dedicated S10 broadcast subscriber.
+		// For deeper layers we keep the existing request path from hidden vault places.
+		var basisToken *Envelope
+		if basisStream != nil {
+			tok, ok := <-basisStream
+			if !ok {
+				return
+			}
+			if len(tok.TraceIDs) == 0 || len(tok.Payload.X) == 0 || len(tok.Payload.Y) == 0 {
+				continue
+			}
+			basisToken = &Envelope{
+				TraceID: tok.TraceIDs[0],
+				X:       tok.Payload.X[0],
+				Y:       []float64{tok.Payload.Y[0]},
+			}
+		} else {
+			basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
+			basisToken = <-basisInbox
+			if basisToken == nil {
+				return
+			}
 		}
 
 		// Step 3: read the current spline weights for this edge.

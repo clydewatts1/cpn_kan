@@ -35,7 +35,7 @@ type NetworkConfig struct {
 	Layers []int `yaml:"layers"`
 	// Shape is an alias for Layers, allowing developers to define the network structure
 	// using either name in their YAML blueprints.
-	Shape  []int `yaml:"shape"`
+	Shape []int `yaml:"shape"`
 }
 
 type SplineConfig struct {
@@ -56,6 +56,7 @@ type TrainingConfig struct {
 	MaxCycles      int     `yaml:"max_cycles"`
 	MinCycles      int     `yaml:"min_cycles"`
 	ConvergenceEps float64 `yaml:"convergence_eps"`
+	BatchFlushMS   int     `yaml:"batch_flush_ms"`
 
 	// Verbose controls whether internal CPN place/transition token-level logs
 	// and startup initialization logs are printed to stdout.
@@ -88,9 +89,9 @@ type OutputConfig struct {
 	// Educational Comment for Beginner Go Programmers:
 	// We add SaveTest and SaveTrain booleans to configure whether predictions for
 	// test and train sets are written to CSV files at the end of training.
-	SaveTest    bool   `yaml:"save_test"`
-	SaveTrain   bool   `yaml:"save_train"`
-	Prefix      string `yaml:"prefix"`
+	SaveTest  bool   `yaml:"save_test"`
+	SaveTrain bool   `yaml:"save_train"`
+	Prefix    string `yaml:"prefix"`
 }
 
 type SupervisorConfig struct {
@@ -350,6 +351,9 @@ func validateConfig(cfg *Config) error {
 	// We check for zero or negative values here and fallback to a default batch size of 256.
 	if cfg.Training.BatchSize <= 0 {
 		cfg.Training.BatchSize = 256
+	}
+	if cfg.Training.BatchFlushMS <= 0 {
+		cfg.Training.BatchFlushMS = 5
 	}
 	if cfg.Training.MaxCycles < cfg.Training.MinCycles {
 		return fmt.Errorf("training.max_cycles (%d) must be >= min_cycles (%d)", cfg.Training.MaxCycles, cfg.Training.MinCycles)

@@ -29,6 +29,7 @@ func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, la
 func (b *LutBackpropEdgeTransition) Run(
 	pLossRequests chan<- ErrorRequest,
 	pGradRequests chan<- GradientRequest,
+	basisStream <-chan Token[ForwardPayload],
 	basisRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	pwUpdates chan<- WeightUpdateRequest,
@@ -63,24 +64,40 @@ func (b *LutBackpropEdgeTransition) Run(
 			errVal = gradToken.UpstreamGrad
 		}
 
-		basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
-		basisToken := <-basisInbox
-		if basisToken == nil {
-			return
+		var basisToken *Envelope
+		if basisStream != nil {
+			tok, ok := <-basisStream
+			if !ok {
+				return
+			}
+			if len(tok.TraceIDs) == 0 || len(tok.Payload.X) == 0 || len(tok.Payload.Y) == 0 {
+				continue
+			}
+			basisToken = &Envelope{
+				TraceID: tok.TraceIDs[0],
+				X:       tok.Payload.X[0],
+				Y:       []float64{tok.Payload.Y[0]},
+			}
+		} else {
+			basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
+			basisToken = <-basisInbox
+			if basisToken == nil {
+				return
+			}
 		}
 
 		pwReads <- WeightReadRequest{ReplyToLut: pwInbox}
 		lw := <-pwInbox
 
 		x := basisToken.X[b.inputIndex]
-		
+
 		// Educational Comment for Beginner Go Programmers:
 		// We compute the floating-point multiplier from the bit shift.
 		multiplier := float64(int(1 << lw.ScaleShift))
-		
+
 		// Convert the float64 basis feature x to its quantized integer representation
 		xInt := int32(x * multiplier)
-		
+
 		// Lookup index using quantized integer variables
 		idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
 
@@ -89,26 +106,26 @@ func (b *LutBackpropEdgeTransition) Run(
 
 		// 1. THE WIDE GAUSSIAN NEIGHBORHOOD + L2 REGULARIZATION (The "Trust" Mechanism)
 		// We cast lw.NumBins to int so we can perform index addition and subtraction safely.
-		radius := int(lw.NumBins) / 6 
-		
+		radius := int(lw.NumBins) / 6
+
 		for offset := -radius; offset <= radius; offset++ {
 			targetIdx := int(idx) + offset
-			
+
 			// Ensure we do not trigger out-of-bounds slice accesses
 			if targetIdx >= 0 && targetIdx < int(lw.NumBins) {
 				dist := float64(offset) / float64(radius)
-				
+
 				// Standard Gaussian neighborhood bell curve
-				weight := math.Exp(-2.5 * dist * dist) 
-				
+				weight := math.Exp(-2.5 * dist * dist)
+
 				// Calculate gradient update in floating point, then scale it up to fixed-point integer space
 				update := b.learningRate * errVal * weight
 				updateInt := int32(math.Round(update * multiplier))
-				
+
 				// L2 Weight Decay (Gravity) in integer domain.
 				// Since decayRate is 0.0001 (0.01% or 1/10000), we can write this using integer division.
 				decayInt := newLUT[targetIdx] / 10000
-				
+
 				// Accumulate the quantized update and apply weight decay to the integer slice element
 				newLUT[targetIdx] += (updateInt - decayInt)
 			}

@@ -222,6 +222,16 @@ go run . --config f9_high_freq_lut_2_1.yaml > results/tests/f9_high_freq_lut_2_1
 go run . --config f10_gaussian_ripple_lut_2_1.yaml > results/tests/f10_gaussian_ripple_lut_2_1_results.txt
 ```
 
+For phased refactor work with existing repository lint debt, enforce the
+"no new warnings on touched lines" gate with:
+
+```shell
+python baseline/check_lint_delta.py --base main
+```
+
+The command exits non-zero only when lint findings occur on lines changed in
+this branch versus `main`.
+
 ## Empirical Results & Benchmarks
 
 The KAN-CPN engine was evaluated across 10 mathematical benchmark functions (f1 to f10) to compare the continuous **B-Spline** representation against the discrete **Lookup Table (LUT)** quantized model (`bins=256`).

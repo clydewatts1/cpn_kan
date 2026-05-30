@@ -6,6 +6,8 @@ package main
 //   1. BatchSize defaults to 256 if not explicitly provided in the blueprint configuration.
 //   2. Custom BatchSize values (e.g., 128) are correctly parsed and preserved.
 //   3. Non-positive (0 or negative) values fallback to 256.
+//   4. BatchFlushMS defaults to 5 when omitted.
+//   5. Custom BatchFlushMS values are correctly parsed and preserved.
 //
 // Educational Comment for Beginner Go Programmers:
 // Go's standard library provides a testing framework in the `testing` package.
@@ -156,5 +158,84 @@ output:
 	expectedBatchSize := 256
 	if cfg.Training.BatchSize != expectedBatchSize {
 		t.Errorf("Expected BatchSize to fallback to %d, got %d", expectedBatchSize, cfg.Training.BatchSize)
+	}
+}
+
+func TestLoadConfig_BatchFlushMSDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "test_config_flush_default.yaml")
+
+	yamlContent := []byte(`
+blueprint:
+  name: test_blueprint
+network:
+  layers: [2, 2, 1]
+splines:
+  grid_size: 5
+  order: 3
+  max_grid_size: 10
+training:
+  learning_rate: 0.001
+  max_cycles: 10
+  min_cycles: 5
+  convergence_eps: 0.01
+data:
+  train: data_single.csv
+output:
+  results_dir: results
+`)
+
+	err := os.WriteFile(configPath, yamlContent, 0644)
+	if err != nil {
+		t.Fatalf("Failed to write temporary test configuration: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	if cfg.Training.BatchFlushMS != 5 {
+		t.Errorf("Expected BatchFlushMS to default to 5, got %d", cfg.Training.BatchFlushMS)
+	}
+}
+
+func TestLoadConfig_CustomBatchFlushMS(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "test_config_flush_custom.yaml")
+
+	yamlContent := []byte(`
+blueprint:
+  name: test_blueprint
+network:
+  layers: [2, 2, 1]
+splines:
+  grid_size: 5
+  order: 3
+  max_grid_size: 10
+training:
+  learning_rate: 0.001
+  max_cycles: 10
+  min_cycles: 5
+  convergence_eps: 0.01
+  batch_flush_ms: 12
+data:
+  train: data_single.csv
+output:
+  results_dir: results
+`)
+
+	err := os.WriteFile(configPath, yamlContent, 0644)
+	if err != nil {
+		t.Fatalf("Failed to write temporary test configuration: %v", err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	if cfg.Training.BatchFlushMS != 12 {
+		t.Errorf("Expected BatchFlushMS to be 12, got %d", cfg.Training.BatchFlushMS)
 	}
 }

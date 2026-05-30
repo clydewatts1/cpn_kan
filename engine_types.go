@@ -41,6 +41,22 @@ type Place[T any] struct {
 	Capacity int
 }
 
+// BroadcastPlace fans out each input token to N downstream subscribers.
+// Every subscriber sees every token, in order.
+//
+// Use Place[T] where exactly one worker consumes each token.
+// Use BroadcastPlace[T] where N workers each need a copy.
+//
+// IMMUTABILITY: All subscribers receive the same Token[T] value.
+// Tokens are logically immutable once published; subscribers MUST NOT
+// mutate payload slices.
+type BroadcastPlace[T any] struct {
+	Name        string
+	in          chan Token[T]
+	subscribers []chan Token[T]
+	capacity    int
+}
+
 // NewPlace creates a named FIFO place with the requested channel capacity.
 func NewPlace[T any](name string, capacity int) *Place[T] {
 	return &Place[T]{
@@ -48,6 +64,76 @@ func NewPlace[T any](name string, capacity int) *Place[T] {
 		Queue:    make(chan Token[T], capacity),
 		Capacity: capacity,
 	}
+}
+
+// NewBroadcastPlace constructs a fan-out place.
+func NewBroadcastPlace[T any](name string, capacity, numSubscribers int) *BroadcastPlace[T] {
+	if numSubscribers < 1 {
+		panic(fmt.Sprintf("BroadcastPlace %s: numSubscribers must be >= 1", name))
+	}
+	bp := &BroadcastPlace[T]{
+		Name:        name,
+		in:          make(chan Token[T], capacity),
+		capacity:    capacity,
+		subscribers: make([]chan Token[T], numSubscribers),
+	}
+	for i := range bp.subscribers {
+		bp.subscribers[i] = make(chan Token[T], capacity)
+	}
+	return bp
+}
+
+// Subscriber returns a read-only channel for subscriber i.
+func (bp *BroadcastPlace[T]) Subscriber(i int) <-chan Token[T] {
+	return bp.subscribers[i]
+}
+
+// NumSubscribers returns the configured subscriber count.
+func (bp *BroadcastPlace[T]) NumSubscribers() int {
+	return len(bp.subscribers)
+}
+
+// Put deposits a token that will be sent to every subscriber.
+func (bp *BroadcastPlace[T]) Put(ctx context.Context, tok Token[T]) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case bp.in <- tok:
+		return nil
+	}
+}
+
+// Run is the fan-out goroutine entry point.
+func (bp *BroadcastPlace[T]) Run(ctx context.Context) {
+	defer func() {
+		for _, sub := range bp.subscribers {
+			close(sub)
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case tok, ok := <-bp.in:
+			if !ok {
+				return
+			}
+			for _, sub := range bp.subscribers {
+				select {
+				case <-ctx.Done():
+					return
+				case sub <- tok:
+				}
+			}
+		}
+	}
+}
+
+// Close shuts the input channel. Run will drain pending tokens to all
+// subscribers, then close each subscriber channel and return.
+func (bp *BroadcastPlace[T]) Close() {
+	close(bp.in)
 }
 
 // Put deposits a token. Blocks if the buffer is full — natural backpressure.

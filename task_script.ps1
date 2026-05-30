@@ -44,3 +44,16 @@ $modLine = Get-Content go.mod | Select-String "yaml.v3"
 $sumCount = (Get-Content go.sum | Select-String "yaml.v3" | Measure-Object).Count
 Write-Output "go.mod line: $($modLine.ToString().Trim())"
 Write-Output "yaml.v3 count in go.sum: $sumCount"
+
+Write-Output ""
+Write-Output "--- Validation Gate: Lint Delta vs main ---"
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    python .\baseline\check_lint_delta.py --base main
+} elseif (Get-Command py -ErrorAction SilentlyContinue) {
+    py -3 .\baseline\check_lint_delta.py --base main
+} else {
+    throw "Python interpreter not found (python or py)."
+}
+if ($LASTEXITCODE -ne 0) {
+    throw "Lint delta gate failed."
+}

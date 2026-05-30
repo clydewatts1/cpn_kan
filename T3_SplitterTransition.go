@@ -1,16 +1,16 @@
 package main
 
 import (
+	"context"
 	"sync"
 )
 
-// T3_SplitterTransition pulls fat tokens from S2, splits their X vector into
-// individual features, routes micro-tokens to parallel downstream places,
-// and also forwards the original unmodified token to the S10 test data vault.
-func T3_SplitterTransition(s2Requests chan<- TokenRequest, s3Ingresses []chan<- Envelope, s10Ingress chan<- Envelope, totalExpected int, wg *sync.WaitGroup) {
+// T3_SplitterTransition pulls typed tokens from S2, splits each sample vector
+// into feature-specific tokens, fans them out through S3 broadcast places,
+// and also forwards the original sample to the S10 broadcast place.
+func T3_SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*BroadcastPlace[ForwardPayload], s10Fanout *BroadcastPlace[ForwardPayload], totalExpected int, wg *sync.WaitGroup) {
 	defer wg.Done()
-
-	myInbox := make(chan *Envelope)
+	ctx := context.Background()
 
 	// Because our IDs are sequential, T3 knows it needs to start looking for TraceID #1
 	expectedID := uint64(1)
@@ -21,59 +21,70 @@ func T3_SplitterTransition(s2Requests chan<- TokenRequest, s3Ingresses []chan<- 
 
 
 	for {
-		// Block until S2 has this TraceID, then consume it in one request.
-		s2Requests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: myInbox}
-		consumeToken := <-myInbox
-		if consumeToken == nil {
-			// Educational Comment for Beginner Go Programmers:
-			// logln prevents printing this shutdown message in non-verbose modes.
+		tok, ok, err := s2Place.Take(ctx)
+		if err != nil || !ok {
 			logln("[T3: Splitter] Received shutdown signal from S2.")
-
 			break
 		}
+		if len(tok.TraceIDs) == 0 || len(tok.Payload.X) == 0 || len(tok.Payload.Y) == 0 {
+			continue
+		}
 
-		// Educational Comment for Beginner Go Programmers:
-		// logf conditionalizes this verbose splitting message.
-		logf("[T3: Splitter] Successfully extracted TraceID %d from S2. Splitting...\n", expectedID)
+		n := len(tok.TraceIDs)
+		if len(tok.Payload.X) < n {
+			n = len(tok.Payload.X)
+		}
+		if len(tok.Payload.Y) < n {
+			n = len(tok.Payload.Y)
+		}
 
+		for s := 0; s < n; s++ {
+			traceID := tok.TraceIDs[s]
+			xVec := tok.Payload.X[s]
+			yVal := tok.Payload.Y[s]
 
-		// Loop over the vector (e.g., [0.1, 0.1])
-		for i, xValue := range consumeToken.X {
+			// Educational Comment for Beginner Go Programmers:
+			// logf conditionalizes this verbose splitting message.
+			logf("[T3: Splitter] Successfully extracted TraceID %d from S2. Splitting...\n", traceID)
 
-			// Create a "Micro-Envelope" for this specific feature
-			microToken := Envelope{
-				TraceID:        consumeToken.TraceID,
-				FeatureIndices: []int{i},          // We record exactly which feature this is!
-				X:              []float64{xValue}, // A vector of length 1
-				Y:              consumeToken.Y,    // Pass the target along
+			for i, xValue := range xVec {
+				featureTok := Token[ForwardPayload]{
+					BatchID:  tok.BatchID,
+					TraceIDs: []uint64{traceID},
+					Payload: ForwardPayload{
+						X: [][]float64{{xValue}},
+						Y: []float64{yVal},
+					},
+				}
+				_ = s3Fanouts[i].Put(ctx, featureTok)
+				logf("  -> Routed TraceID %d, Feature [%d] to S3 fan-out #%d\n", traceID, i, i)
 			}
 
-			// Push this micro-token into the specific pipe for this feature
-			s3Ingresses[i] <- microToken
+			origVec := make([]float64, len(xVec))
+			copy(origVec, xVec)
+			origTok := Token[ForwardPayload]{
+				BatchID:  tok.BatchID,
+				TraceIDs: []uint64{traceID},
+				Payload: ForwardPayload{
+					X: [][]float64{origVec},
+					Y: []float64{yVal},
+				},
+			}
+			_ = s10Fanout.Put(ctx, origTok)
 			// Educational Comment for Beginner Go Programmers:
-			// Use logf to mute detailed routing traces.
-			logf("  -> Routed TraceID %d, Feature [%d] to S3 Vault #%d\n", microToken.TraceID, i, i)
+			// Gate high-frequency token forwarding print behind logf.
+			logf("  -> Forwarded original TraceID %d to S10 Test fan-out\n", traceID)
 
-		}
+			// Move on to the next ID
+			expectedID++
 
-		// Also forward the original, unmodified token to the S10 test data vault.
-		// This preserves the full vector for downstream comparison or validation.
-		s10Ingress <- *consumeToken
-		// Educational Comment for Beginner Go Programmers:
-		// Gate high-frequency token forwarding print behind logf.
-		logf("  -> Forwarded original TraceID %d to S10 Test Vault\n", consumeToken.TraceID)
-
-
-		// Move on to the next ID
-		expectedID++
-
-		// If we've processed all the tokens we expected, we can shut down this worker.
-		if expectedID > uint64(totalExpected) {
-			// Educational Comment for Beginner Go Programmers:
-			// Mute final completion summary print in quiet mode using logln.
-			logln("[T3: Splitter] All expected tokens processed. Shutting down worker.")
-
-			break
+			// If we've processed all the tokens we expected, we can shut down this worker.
+			if expectedID > uint64(totalExpected) {
+				// Educational Comment for Beginner Go Programmers:
+				// Mute final completion summary print in quiet mode using logln.
+				logln("[T3: Splitter] All expected tokens processed. Shutting down worker.")
+				return
+			}
 		}
 	}
 }

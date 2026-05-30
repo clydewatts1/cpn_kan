@@ -38,6 +38,7 @@ func NewForwardEdgeTransition(fromIndex, toIndex int, label string) *ForwardEdge
 // requested token is not ready yet, so this worker can send one blocking
 // consume request and wait for the reply without any polling loop.
 func (t *ForwardEdgeTransition) Run(
+	srcStream <-chan Token[ForwardPayload],
 	srcRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	dstIngress chan<- Envelope,
@@ -52,12 +53,29 @@ func (t *ForwardEdgeTransition) Run(
 
 	expectedID := uint64(1)
 	for {
-		// Ask the source place to consume the next token for this TraceID.
-		// The place itself queues the request until the token exists.
-		srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
-		token := <-srcInbox
-		if token == nil {
-			return
+		var token *Envelope
+		if srcStream != nil {
+			streamTok, ok := <-srcStream
+			if !ok {
+				return
+			}
+			if len(streamTok.TraceIDs) == 0 || len(streamTok.Payload.X) == 0 || len(streamTok.Payload.Y) == 0 {
+				continue
+			}
+			token = &Envelope{
+				TraceID:        streamTok.TraceIDs[0],
+				FeatureIndices: []int{t.fromIndex},
+				X:              streamTok.Payload.X[0],
+				Y:              []float64{streamTok.Payload.Y[0]},
+			}
+		} else {
+			// Ask the source place to consume the next token for this TraceID.
+			// The place itself queues the request until the token exists.
+			srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
+			token = <-srcInbox
+			if token == nil {
+				return
+			}
 		}
 
 		// Fetch the current weights from this edge's dedicated weight place.
