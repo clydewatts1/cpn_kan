@@ -38,3 +38,45 @@ exactly once and channel closure handles cleanup). Worth verifying after
 migration whether memory usage drops.
 
 No action taken in Session C.0.
+
+## 2026-05-30 — Activation-after-summation in FanInAggregator deferred
+
+Session C.1 design considered adding pointwise activation functions
+(ReLU, sigmoid, tanh, GELU, etc.) inside the FanInAggregator's Finalise
+step. The current AggregationStrategy interface (Identity / Combine /
+Finalise) is shape-compatible — Finalise can apply any pointwise
+function. SumStrategy returns Finalise=identity, preserving current
+P_H behaviour.
+
+The activation work is deferred because it requires three coordinated
+changes beyond just adding a new strategy:
+
+  1. The AggregationStrategy interface gains a FinaliseDerivative method:
+       FinaliseDerivative(partial T, numInputs int) T
+     This returns d(Finalise(p, n))/dp for the activation. Backprop
+     edges chain this derivative into the gradient flow. For all
+     current linear strategies (SumStrategy and any future
+     sum/product/max), FinaliseDerivative returns 1.
+
+  2. P_H_Vault's payload extends to store the pre-activation sum
+     (currently only stores the input vector). Backprop needs both:
+     the input vector to re-evaluate spline basis, AND the
+     pre-activation sum to evaluate FinaliseDerivative at.
+
+  3. Backprop edges multiply their incoming gradient by
+     FinaliseDerivative(pre_activation_sum, numInputs) before
+     propagating it back to the spline edges.
+
+When this future session lands, it can extend the interface without
+breaking SumStrategy — SumStrategy gets a one-line FinaliseDerivative
+method returning 1, and all existing behaviour is preserved.
+
+Concrete strategies that become available with this future work:
+  - SumWithReLU
+  - SumWithSigmoid
+  - SumWithTanh
+  - SumWithGELU
+  - SumWithSoftplus
+  - SumWithLeakyReLU
+
+Out of scope until then. No action required for Session C.
