@@ -35,9 +35,10 @@ const testTimeout = 500 * time.Millisecond
 // any other "Smart Place" that supports the two-phase Peek/Consume protocol.
 //
 // It stores a single *Envelope in its vault and handles TokenRequest messages.
-// Real places (S3_SharedFeaturePlace, etc.) are more complex, but the protocol
-// is identical — this mock lets us test Transition ↔ Place message semantics
-// without spinning up the entire network.
+// The TokenRequest protocol is used by P_H_HiddenPlace and P_H_VaultPlace
+// (the deeper-layer actor-based places). Real smart-place implementations
+// are more complex; this mock isolates the protocol's behavioral contract
+// for unit testing.
 // ───────────────────────────────────────────────────────────────────────────
 func mockSmartPlace(t *testing.T, token *Envelope, requests <-chan TokenRequest) {
 	t.Helper()
