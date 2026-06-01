@@ -1,10 +1,10 @@
-pred_tol=4.228714e-03
-loss_tol=4.000000e-06
-max_pred_std=4.228714e-04
-max_train_pred_std=4.228714e-04
-max_test_pred_std=3.303374e-04
-loss_std=4.000000e-07
-loss_mean=1.572000e-04
+pred_tol=4.955805e-05
+loss_tol=1.000000e-09
+max_pred_std=4.955805e-06
+max_train_pred_std=4.690416e-06
+max_test_pred_std=4.955805e-06
+loss_std=0.000000e+00
+loss_mean=1.600000e-04
 n_baseline_runs=5
 loss_column=test_mse_or_train_mse
 prediction_files=train_predictions_i.csv,test_predictions_i.csv
