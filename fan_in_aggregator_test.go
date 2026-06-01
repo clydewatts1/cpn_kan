@@ -30,7 +30,7 @@ func TestFanInAggregator_SingleInput(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 1, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 1, 0, 0, SumStrategy[float64]{}, &wg)
 
 	if err := in.Put(ctx, makeContribution(1, 1, 0, 3.14)); err != nil {
 		t.Fatalf("put failed: %v", err)
@@ -61,7 +61,7 @@ func TestFanInAggregator_ThreeInputsSummedCorrectly(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 3, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 3, 0, 0, SumStrategy[float64]{}, &wg)
 
 	// Three contributions for BatchID 1: 0.1 + 0.2 + 0.3 = 0.6 (modulo fp error)
 	_ = in.Put(ctx, makeContribution(1, 1, 0, 0.1))
@@ -92,7 +92,7 @@ func TestFanInAggregator_TwoBatchesInterleaved(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 2, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 2, 0, 0, SumStrategy[float64]{}, &wg)
 
 	// Interleave contributions for BatchID 1 (sum=3.0) and BatchID 2 (sum=7.0)
 	_ = in.Put(ctx, makeContribution(1, 1, 0, 1.0))
@@ -125,7 +125,7 @@ func TestFanInAggregator_BatchSizeGreaterThanOneRejected(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 1, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 1, 0, 0, SumStrategy[float64]{}, &wg)
 
 	// Send a B=2 token — should be rejected and trigger shutdown.
 	bad := Token[ForwardPayload]{
@@ -158,7 +158,7 @@ func TestFanInAggregator_ContextCancellationStopsAggregator(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 3, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 3, 0, 0, SumStrategy[float64]{}, &wg)
 
 	cancel()
 

@@ -871,6 +871,11 @@ func runTrainingCycle(
 	// We need L-1 intermediate layer channels (index 0 to L-2).
 	pHIngress := make([][]chan Envelope, len(layers)-2)
 	pHRequests := make([][]chan TokenRequest, len(layers)-2)
+	// PHASE C.3: DELETE — pHIngress and pHRequests are no longer used
+	// (replaced by p_h_in places and p_h BroadcastPlaces below).
+	// Slices retained until Session C.3 cleanup.
+	pHIn := make([][]*Place[ForwardPayload], len(layers)-2)
+	pH := make([][]*BroadcastPlace[ForwardPayload], len(layers)-2)
 	pHVaultIngress := make([][]chan Envelope, len(layers)-2)
 	pHVaultRequests := make([][]chan TokenRequest, len(layers)-2)
 	// PHASE C.3: DELETE — pHVaultIngress and pHVaultRequests are no longer
@@ -880,10 +885,14 @@ func runTrainingCycle(
 	pGradIngress := make([]chan GradientToken, len(layers)-2)
 	pGradRequests := make([]chan GradientRequest, len(layers)-2)
 
+	var wg sync.WaitGroup
+
 	for l := 1; l < len(layers)-1; l++ {
 		dim := layers[l]
 		pHIngress[l-1] = make([]chan Envelope, dim)
 		pHRequests[l-1] = make([]chan TokenRequest, dim)
+		pHIn[l-1] = make([]*Place[ForwardPayload], dim)
+		pH[l-1] = make([]*BroadcastPlace[ForwardPayload], dim)
 		pHVaultIngress[l-1] = make([]chan Envelope, dim)
 		pHVaultRequests[l-1] = make([]chan TokenRequest, dim)
 		phVault[l-1] = make([]*BroadcastPlace[ForwardPayload], dim)
@@ -893,6 +902,29 @@ func runTrainingCycle(
 		for node := 0; node < dim; node++ {
 			pHIngress[l-1][node] = make(chan Envelope, 20)
 			pHRequests[l-1][node] = make(chan TokenRequest, 20)
+					pHIn[l-1][node] = NewPlace[ForwardPayload](
+				fmt.Sprintf("p_h_in[%d][%d]", l-1, node),
+				20,
+			)
+			numPHConsumers := layers[l+1]
+					pH[l-1][node] = NewBroadcastPlace[ForwardPayload](
+				fmt.Sprintf("p_h[%d][%d]", l-1, node),
+				20,
+				numPHConsumers,
+			)
+					go pH[l-1][node].Run(context.Background())
+
+			wg.Add(1)
+			go RunFanInAggregator(
+				context.Background(),
+								pHIn[l-1][node],
+								pH[l-1][node],
+				layers[l-1],
+				node,
+				totalRows,
+				SumStrategy[float64]{},
+				&wg,
+			)
 			pHVaultIngress[l-1][node] = make(chan Envelope, 20)
 			pHVaultRequests[l-1][node] = make(chan TokenRequest, 20)
 			// numConsumers for the vault equals the fan-out to the next layer.
@@ -905,7 +937,10 @@ func runTrainingCycle(
 			go phVault[l-1][node].Run(context.Background())
 
 			// Spawn Place actors
-			go P_H_HiddenPlace(node, pHIngress[l-1][node], pHRequests[l-1][node], layers[l-1], layers[l+1])
+			// SESSION C.2c: P_H_HiddenPlace actor is no longer launched.
+			// Forward edges now write into p_h_in[l-1][node]; FanInAggregator
+			// sums contributions and emits into p_h[l-1][node] BroadcastPlace.
+			// go P_H_HiddenPlace(node, pHIngress[l-1][node], pHRequests[l-1][node], layers[l-1], layers[l+1])
 			// SESSION C.2a: P_H_VaultPlace actor is no longer launched.
 			// Backprop edges now read basis vectors from phVault[l-1][node]
 			// via BroadcastPlace subscribers.
@@ -923,14 +958,19 @@ func runTrainingCycle(
 	pLossRequests := make(chan ErrorRequest, 20)
 	go P_Loss_LossPlace(pLossIngress, pLossRequests)
 
-	var wg sync.WaitGroup
-
 	// Dynamic WaitGroup Adding & Spawn Forward transitions:
 	wg.Add(1)
 	go T2_StamperTransition(p1Place, t2Chan, &wg)
 
 	wg.Add(1)
 	go T3_SplitterTransition(s2Place, s3Fanouts, s10Fanout, totalRows, &wg)
+
+	// Track subscriber index per p_h -- each forward edge for layer l > 0
+	// gets a distinct subscriber slot on p_h at layer l-1.
+	phSubCounters := make([][]int, len(layers)-2)
+	for ll := range phSubCounters {
+		phSubCounters[ll] = make([]int, layers[ll+1])
+	}
 
 	for l := 0; l < len(layers)-1; l++ {
 		inDim := layers[l]
@@ -944,7 +984,10 @@ func runTrainingCycle(
 				if l == 0 {
 					srcStream = s3Fanouts[i].Subscriber(j)
 				} else {
-					srcReq = pHRequests[l-1][i]
+					// SESSION C.2c: read source from p_h BroadcastPlace subscriber.
+					// PHASE C.3: DELETE the pHRequests fallback branch.
+								srcStream = pH[l-1][i].Subscriber(phSubCounters[l-1][i])
+					phSubCounters[l-1][i]++
 				}
 
 				var dstIng chan<- Envelope
@@ -964,13 +1007,18 @@ func runTrainingCycle(
 					vaultBcast = phVault[l-1][i]
 				}
 
+				var dstPlc *Place[ForwardPayload]
+				if l < len(layers)-2 {
+								dstPlc = pHIn[l][j]
+				}
+
 				wg.Add(1)
 				if mode == "lut" {
 					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, vaultBcast, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)
 				} else {
 					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, vaultIng, vaultBcast, totalRows, &wg)
+					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)
 				}
 			}
 		}

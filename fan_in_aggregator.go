@@ -38,12 +38,14 @@ func RunFanInAggregator[T Numeric, S AggregationStrategy[T]](
 	out *BroadcastPlace[ForwardPayload],
 	numInputs int,
 	hiddenIndex int,
+	totalExpected int,
 	strategy S,
 	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
 
 	state := make(map[uint64]*fanInAccumulator[T])
+	emitted := 0
 
 	slog.Info("FanInAggregator started",
 		"hiddenIndex", hiddenIndex, "numInputs", numInputs)
@@ -115,6 +117,13 @@ func RunFanInAggregator[T Numeric, S AggregationStrategy[T]](
 				return
 			}
 			delete(state, tok.BatchID)
+			emitted++
+			if totalExpected > 0 && emitted >= totalExpected {
+				slog.Info("FanInAggregator completed all expected tokens",
+					"hiddenIndex", hiddenIndex, "emitted", emitted)
+				out.Close()
+				return
+			}
 		}
 	}
 }

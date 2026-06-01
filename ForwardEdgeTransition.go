@@ -45,6 +45,7 @@ func (t *ForwardEdgeTransition) Run(
 	srcRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	dstIngress chan<- Envelope,
+	dstPlace *Place[ForwardPayload],
 	vaultIngress chan<- Envelope,
 	vaultBroadcast *BroadcastPlace[ForwardPayload],
 	totalExpected int,
@@ -93,20 +94,12 @@ func (t *ForwardEdgeTransition) Run(
 		// Layer-2 edges also preserve the raw hidden activation h for backprop.
 		// We intentionally copy the pre-activation value, not phi(h), because
 		// the backward pass must re-evaluate the basis functions at h itself.
-		if vaultIngress != nil {
-			vaultIngress <- Envelope{
-				TraceID:        token.TraceID,
-				FeatureIndices: []int{t.fromIndex},
-				X:              []float64{x},
-				Y:              token.Y,
-			}
-		}
+		// SESSION C.2a/C.2c: route vault write to BroadcastPlace when available;
+		// fall through to legacy vaultIngress only when no broadcast path exists.
+		// PHASE C.3: DELETE the else branch when legacy channels are removed.
 		if vaultBroadcast != nil {
-			// SESSION C.2a: write basis vector into the new BroadcastPlace.
-			// The Envelope path above is retained until Phase C.3 cleanup.
-			// We synthesise a Token[ForwardPayload] carrying one sample.
 			_ = vaultBroadcast.Put(context.Background(), Token[ForwardPayload]{
-				BatchID:  token.TraceID, // single-sample BatchID == TraceID for now
+				BatchID:  token.TraceID,
 				TraceIDs: []uint64{token.TraceID},
 				Payload: ForwardPayload{
 					X:              [][]float64{{x}},
@@ -114,16 +107,38 @@ func (t *ForwardEdgeTransition) Run(
 					FeatureIndices: []int{t.fromIndex},
 				},
 			})
+		} else if vaultIngress != nil {
+			vaultIngress <- Envelope{
+				TraceID:        token.TraceID,
+				FeatureIndices: []int{t.fromIndex},
+				X:              []float64{x},
+				Y:              token.Y,
+			}
 		}
 
 		// Send the activated edge output into the next place in the net.
 		// FeatureIndices carries the source identity so downstream fan-in places
 		// can put each contribution into the correct slot.
-		dstIngress <- Envelope{
-			TraceID:        token.TraceID,
-			FeatureIndices: []int{t.fromIndex},
-			X:              []float64{phiVal},
-			Y:              token.Y,
+		// SESSION C.2c: route to new p_h_in Place when available; fall through
+		// to legacy dstIngress only when no new path exists (output-layer edges).
+		// PHASE C.3: DELETE the else branch when legacy channels are removed.
+		if dstPlace != nil {
+			_ = dstPlace.Put(context.Background(), Token[ForwardPayload]{
+				BatchID:  token.TraceID,
+				TraceIDs: []uint64{token.TraceID},
+				Payload: ForwardPayload{
+					X:              [][]float64{{phiVal}},
+					Y:              token.Y,
+					FeatureIndices: []int{t.fromIndex},
+				},
+			})
+		} else {
+			dstIngress <- Envelope{
+				TraceID:        token.TraceID,
+				FeatureIndices: []int{t.fromIndex},
+				X:              []float64{phiVal},
+				Y:              token.Y,
+			}
 		}
 
 		expectedID++
