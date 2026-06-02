@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"math"
 	"sync"
 )
@@ -28,11 +29,13 @@ func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, la
 
 func (b *LutBackpropEdgeTransition) Run(
 	pLossRequests chan<- ErrorRequest,
+	pGradStream <-chan Token[GradientPayload],
 	pGradRequests chan<- GradientRequest,
 	basisStream <-chan Token[ForwardPayload],
 	basisRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	pwUpdates chan<- WeightUpdateRequest,
+	gradPlace *Place[GradientPayload],
 	gradIngress chan<- GradientToken,
 	totalExpected int,
 	wg *sync.WaitGroup,
@@ -55,8 +58,24 @@ func (b *LutBackpropEdgeTransition) Run(
 				return
 			}
 			errVal = errToken.Error
+		} else if pGradStream != nil {
+			// SESSION D: read gradient from new BroadcastPlace subscriber stream.
+			// PHASE E: DELETE the pGradRequests else-branch when P_Loss is also migrated.
+			tok, ok := <-pGradStream
+			if !ok {
+				return
+			}
+			if len(tok.TraceIDs) == 0 || len(tok.Payload.Grads) == 0 {
+				continue
+			}
+			errVal = tok.Payload.Grads[0]
 		} else {
-			pGradRequests <- GradientRequest{TraceID: expectedID, HiddenIndex: b.dstNodeIndex, PeekOnly: true, ReplyTo: gradInbox}
+			pGradRequests <- GradientRequest{
+				TraceID:     expectedID,
+				HiddenIndex: b.dstNodeIndex,
+				PeekOnly:    true,
+				ReplyTo:     gradInbox,
+			}
 			gradToken := <-gradInbox
 			if gradToken == nil {
 				return
@@ -136,7 +155,20 @@ func (b *LutBackpropEdgeTransition) Run(
 		<-ackInbox
 
 		// 2. CHAIN RULE (Reverted to Match Original Engine)
-		if gradIngress != nil {
+		// SESSION D: Route gradient write to new p_grad_in Place when available;
+		// fall through to legacy gradIngress only when no new path exists.
+		// PHASE E: DELETE the else branch when legacy channels are removed.
+		if gradPlace != nil {
+			phiVal := float64(lw.LUT[idx]) / multiplier
+			_ = gradPlace.Put(context.Background(), Token[GradientPayload]{
+				BatchID:  1, // tok is not in scope, hardcoding B=1 BatchID
+				TraceIDs: []uint64{expectedID},
+				Payload: GradientPayload{
+					HiddenIndex: b.srcNodeIndex,
+					Grads:       []float64{errVal * phiVal},
+				},
+			})
+		} else if gradIngress != nil {
 			// Convert the quantized activation back to float64 to compute the gradient
 			phiVal := float64(lw.LUT[idx]) / multiplier
 			gradIngress <- GradientToken{

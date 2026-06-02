@@ -1,6 +1,9 @@
 package main
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // BackpropEdgeTransition updates the B-spline weights for one KAN edge.
 //
@@ -69,11 +72,13 @@ func (b *BackpropEdgeTransition) UpdateGridSize(newSize int) {
 // refactor is targeting.
 func (b *BackpropEdgeTransition) Run(
 	pLossRequests chan<- ErrorRequest,
+	pGradStream <-chan Token[GradientPayload],
 	pGradRequests chan<- GradientRequest,
 	basisStream <-chan Token[ForwardPayload],
 	basisRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	pwUpdates chan<- WeightUpdateRequest,
+	gradPlace *Place[GradientPayload],
 	gradIngress chan<- GradientToken,
 	totalExpected int,
 	wg *sync.WaitGroup,
@@ -99,6 +104,17 @@ func (b *BackpropEdgeTransition) Run(
 				return
 			}
 			errVal = errToken.Error
+		} else if pGradStream != nil {
+			// SESSION D: read gradient from new BroadcastPlace subscriber stream.
+			// PHASE E: DELETE the pGradRequests else-branch when P_Loss is also migrated.
+			tok, ok := <-pGradStream
+			if !ok {
+				return
+			}
+			if len(tok.TraceIDs) == 0 || len(tok.Payload.Grads) == 0 {
+				continue
+			}
+			errVal = tok.Payload.Grads[0]
 		} else {
 			pGradRequests <- GradientRequest{
 				TraceID:     expectedID,
@@ -162,7 +178,19 @@ func (b *BackpropEdgeTransition) Run(
 
 		// Step 6: layer-2 edges emit dL/dh so the layer-1 workers can continue
 		// the chain rule. Layer-1 edges pass nil here, so the backward chain ends.
-		if gradIngress != nil {
+		// SESSION D: Route gradient write to new p_grad_in Place when available;
+		// fall through to legacy gradIngress only when no new path exists.
+		// PHASE E: DELETE the else branch when legacy channels are removed.
+		if gradPlace != nil {
+			_ = gradPlace.Put(context.Background(), Token[GradientPayload]{
+				BatchID:  1, // tok is not in scope, hardcoding B=1 BatchID
+				TraceIDs: []uint64{expectedID},
+				Payload: GradientPayload{
+					HiddenIndex: b.srcNodeIndex,
+					Grads:       []float64{errVal * weightedBasisSum},
+				},
+			})
+		} else if gradIngress != nil {
 			gradIngress <- GradientToken{
 				TraceID:      expectedID,
 				HiddenIndex:  b.srcNodeIndex,
