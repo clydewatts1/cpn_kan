@@ -77,7 +77,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 				}
 				pendingRequests = make(map[uint64][]AggregatedTokenRequest)
 				ingress = nil // No more activated features coming in.
-				
+
 				// Educational Comment for Beginner Go Programmers:
 				// Conditional log helper.
 				logln("[P4: Aggregation Place] Ingress closed.")
@@ -149,7 +149,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 		case req, ok := <-requests:
 			if !ok {
 				requests = nil
-				
+
 				// Educational Comment for Beginner Go Programmers:
 				// Conditional log helper.
 				logln("[P4: Aggregation Place] Requests closed.")
@@ -170,7 +170,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 				tokenCopy := token
 				req.ReplyTo <- &tokenCopy
 				delete(ready, req.TraceID)
-				
+
 				// Educational Comment for Beginner Go Programmers:
 				// Replacing extraction logs with conditional `logf`.
 				logf("[P4: Aggregation Place] Extracted and removed TraceID %d.\n", req.TraceID)

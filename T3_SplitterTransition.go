@@ -19,7 +19,6 @@ func T3_SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*Broadcas
 	// Use logln instead of fmt.Println to gate worker startup logging.
 	logln("[T3: Splitter] Worker started. Waiting for TraceID 1...")
 
-
 	for {
 		tok, ok, err := s2Place.Take(ctx)
 		if err != nil || !ok {

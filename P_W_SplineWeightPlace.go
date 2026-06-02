@@ -1,6 +1,5 @@
 package main
 
-
 // P_W_SplineWeightPlace is the Actor that owns the learnable weights for one
 // KAN edge (one input feature's spline). It is the ONLY goroutine that can
 // read or write the weight slice — this is how the Actor Model prevents races.
@@ -36,12 +35,10 @@ func P_W_SplineWeightPlace(
 	// The current LUT weights for the parallel execution path.
 	currentLut := initialLut
 
-
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
 	logf("[P_W%d: Weight Place] Booted. %d basis weights loaded (order %d).\n",
 		featureID, len(current.Weights), current.Order)
-
 
 	for {
 		// Exit cleanly when all three input channels are closed.
@@ -147,7 +144,6 @@ func P_W_SplineWeightPlace(
 			logf("[P_W%d] Grid extended: %d → %d basis weights\n",
 				featureID, oldNumBasis, newNumBasis)
 
-
 			// Send the new weights back so main.go can track the update.
 			snapshot := SplineWeights{
 				Grid:    append([]float64{}, current.Grid...),
@@ -204,7 +200,6 @@ func P_W_SplineWeightPlace(
 			// Gated under logf to prevent noise during grid updates.
 			logf("[P_W%d] Grid reduced: %d → %d basis weights\n",
 				featureID, oldSize, len(current.Weights))
-
 
 			req.ReplyTo <- SplineWeights{
 				Grid:    append([]float64{}, current.Grid...),

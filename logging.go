@@ -5,7 +5,7 @@ import "fmt"
 // Educational Comment for Beginner Go Programmers:
 // In Go, variables defined at the package level (outside of any function) are accessible
 // by all files belonging to the same package (in this case, "package main").
-// We define `verbose` here as a package-level boolean variable. This means any other file 
+// We define `verbose` here as a package-level boolean variable. This means any other file
 // in the project (like main.go, or any transitions and places) can read and write to this variable.
 // This allows us to control the logging verbosity globally without passing a configuration object everywhere.
 var verbose bool

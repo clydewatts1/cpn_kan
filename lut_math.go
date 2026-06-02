@@ -28,17 +28,17 @@ func NewLutWeights(numBins int, minX, maxX float64, scaleShift uint8) *LutWeight
 	// 1 << scaleShift is equivalent to 2^scaleShift. Using a bitwise left shift (<<)
 	// is a highly efficient way to compute powers of 2.
 	multiplier := float64(int(1 << scaleShift))
-	
+
 	minXInt := int32(math.Round(minX * multiplier))
 	maxXInt := int32(math.Round(maxX * multiplier))
-	
+
 	lut := make([]int32, numBins)
 	for i := 0; i < numBins; i++ {
 		progress := float64(i) / float64(numBins-1)
 		valFloat := minX + progress*(maxX-minX)
 		lut[i] = int32(math.Round(valFloat * multiplier))
 	}
-	
+
 	return &LutWeights{
 		NumBins:    int32(numBins),
 		MinX:       minXInt,

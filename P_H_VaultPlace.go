@@ -1,6 +1,5 @@
 package main
 
-
 // vaultEntry wraps the vault Envelope with a read count, allowing it to be
 // safely consumed by multiple downstream backprop edge transition workers before deletion.
 type vaultEntry struct {
@@ -17,7 +16,6 @@ func P_H_VaultPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan To
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
 	logf("[P_H%d_Vault: Hidden Vault] Booted.\n", hiddenIndex)
-
 
 	for {
 		if ingress == nil && requests == nil {

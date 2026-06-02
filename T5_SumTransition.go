@@ -28,7 +28,6 @@ func T5_SumTransition(
 	logln("[T5: Sum] Worker started. Waiting for completed tokens from P4...")
 	logln("[T5: Sum] -------------------------------------------------------")
 
-
 	for {
 		// Block until P4 has completed this TraceID, then consume it.
 		p4Requests <- AggregatedTokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: myInbox}

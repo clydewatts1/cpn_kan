@@ -1,6 +1,5 @@
 package main
 
-
 // P_Loss_LossPlace is the bridge between the forward stroke and the backward
 // stroke. T5 pushes ErrorTokens in; T6_0 and T6_1 peek them out.
 //
@@ -20,7 +19,6 @@ func P_Loss_LossPlace(
 	// Educational Comment for Beginner Go Programmers:
 	// Use logln instead of fmt.Println to gate place boot prints.
 	logln("[P_Loss: Loss Place] Booted. Ready to hold error tokens.")
-
 
 	for {
 		if ingress == nil && requests == nil {
@@ -54,7 +52,6 @@ func P_Loss_LossPlace(
 			// logf avoids printing this high-frequency token locking trace.
 			logf("[P_Loss: Loss Place] Locked error for TraceID %d (err=%.6f).\n",
 				token.TraceID, token.Error)
-
 
 			if waiting, exists := pending[token.TraceID]; exists {
 				for _, req := range waiting {

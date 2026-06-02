@@ -1,6 +1,5 @@
 package main
 
-
 // gradKey identifies one upstream gradient token by sample TraceID and hidden node.
 type gradKey struct {
 	traceID     uint64
@@ -31,7 +30,6 @@ func P_Grad_GradientPlace(ingress <-chan GradientToken, requests <-chan Gradient
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
 	logf("[P_Grad: Gradient Place] Booted. numConsumers=%d\n", numConsumers)
-
 
 	for {
 		if ingress == nil && requests == nil {

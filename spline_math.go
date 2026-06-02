@@ -181,10 +181,10 @@ func GramSchmidtOrthogonalize(vecs [][]float64) [][]float64 {
 	if len(vecs) == 0 {
 		return vecs
 	}
-	
+
 	dim := len(vecs[0])
 	out := make([][]float64, len(vecs))
-	
+
 	// Helper to compute dot product
 	dot := func(u, v []float64) float64 {
 		sum := 0.0
@@ -193,7 +193,7 @@ func GramSchmidtOrthogonalize(vecs [][]float64) [][]float64 {
 		}
 		return sum
 	}
-	
+
 	// Compute reference norm from the first vector
 	refNormSq := dot(vecs[0], vecs[0])
 	refNorm := math.Sqrt(refNormSq)
@@ -205,7 +205,7 @@ func GramSchmidtOrthogonalize(vecs [][]float64) [][]float64 {
 		// v_i = u_i
 		out[i] = make([]float64, dim)
 		copy(out[i], vecs[i])
-		
+
 		// v_i = v_i - sum_{j<i} proj_{v_j}(u_i)
 		for j := 0; j < i; j++ {
 			vjNormSq := dot(out[j], out[j])
@@ -216,7 +216,7 @@ func GramSchmidtOrthogonalize(vecs [][]float64) [][]float64 {
 				}
 			}
 		}
-		
+
 		// Rescale to match reference norm
 		viNorm := math.Sqrt(dot(out[i], out[i]))
 		if viNorm > 1e-12 {
@@ -226,6 +226,6 @@ func GramSchmidtOrthogonalize(vecs [][]float64) [][]float64 {
 			}
 		}
 	}
-	
+
 	return out
 }

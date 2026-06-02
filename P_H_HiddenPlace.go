@@ -1,6 +1,5 @@
 package main
 
-
 // hiddenPair stores partial feature contributions for one hidden node and one TraceID.
 // We hold contributions until all expected inputs have arrived, then release one hidden token.
 type hiddenPair struct {
@@ -26,7 +25,6 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 	// Educational Comment for Beginner Go Programmers:
 	// Use logf instead of fmt.Printf to make booting prints conditional.
 	logf("[P_H%d: Hidden Place] Booted. Waiting for %d inputs per TraceID.\n", hiddenIndex, numInputs)
-
 
 	for {
 		if ingress == nil && requests == nil {
@@ -87,7 +85,6 @@ func P_H_HiddenPlace(hiddenIndex int, ingress <-chan Envelope, requests <-chan T
 				// Educational Comment for Beginner Go Programmers:
 				// Gate high-frequency token assembly logging under logf.
 				logf("[P_H%d: Hidden Place] TraceID %d complete. h=%.6f\n", hiddenIndex, traceID, sum)
-
 
 				if waiting, exists := pendingRequests[traceID]; exists {
 					for _, req := range waiting {

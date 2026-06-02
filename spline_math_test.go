@@ -102,7 +102,7 @@ func TestBasisFunction_RecursiveCase_k3(t *testing.T) {
 		name        string
 		i           int
 		x           float64
-		expectZero  bool   // if true, result must be ≈ 0
+		expectZero  bool       // if true, result must be ≈ 0
 		expectRange [2]float64 // if expectZero is false, result must be in [lo, hi]
 	}{
 		// B_0,3 is supported on [grid[0], grid[3]). Well inside the interior: should be non-zero.
@@ -205,16 +205,28 @@ func TestEvaluateSpline_KnownWeights(t *testing.T) {
 		{
 			// ALL-ONE weights: by the partition-of-unity property, phi(x) == 1 for all x.
 			// This is a POWERFUL algebraic check: sum_i(1 * B_i,k(x)) = sum_i B_i,k(x) = 1.
-			name:     "all-one weights give 1.0 (partition of unity)",
-			weights:  func() []float64 { w := make([]float64, len(sw.Weights)); for i := range w { w[i] = 1.0 }; return w }(),
+			name: "all-one weights give 1.0 (partition of unity)",
+			weights: func() []float64 {
+				w := make([]float64, len(sw.Weights))
+				for i := range w {
+					w[i] = 1.0
+				}
+				return w
+			}(),
 			x:        0.37,
 			expected: 1.0,
 			tol:      1e-9,
 		},
 		{
 			// Same all-one test at a different x confirms the result is x-independent.
-			name:     "all-one weights give 1.0 at different x",
-			weights:  func() []float64 { w := make([]float64, len(sw.Weights)); for i := range w { w[i] = 1.0 }; return w }(),
+			name: "all-one weights give 1.0 at different x",
+			weights: func() []float64 {
+				w := make([]float64, len(sw.Weights))
+				for i := range w {
+					w[i] = 1.0
+				}
+				return w
+			}(),
 			x:        0.8,
 			expected: 1.0,
 			tol:      1e-9,
@@ -490,9 +502,9 @@ func TestGramSchmidtOrthogonalize(t *testing.T) {
 		{1.0, 1.0},
 		{1.0, 0.0},
 	}
-	
+
 	ortho := GramSchmidtOrthogonalize(vecs)
-	
+
 	if len(ortho) != 2 || len(ortho[0]) != 2 || len(ortho[1]) != 2 {
 		t.Fatalf("GramSchmidtOrthogonalize returned wrong dimensions")
 	}
@@ -513,7 +525,7 @@ func TestGramSchmidtOrthogonalize(t *testing.T) {
 
 	// 2. Check norm preservation (should match first vector's original norm)
 	refNorm := math.Sqrt(2.0) // norm of [1, 1]
-	
+
 	if !floatsAlmostEqual(norm(ortho[0]), refNorm, 1e-12) {
 		t.Errorf("First vector norm changed: got %.15f, want %.15f", norm(ortho[0]), refNorm)
 	}
@@ -529,25 +541,25 @@ func TestGrevilleFnInit(t *testing.T) {
 	swX2 := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_x2", nil)
 	swSin := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_sin", nil)
 	swLog := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_log", nil)
-	
+
 	// identity weights are the Greville abscissae (tau)
 	swId := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "identity", nil)
-	
+
 	for i := range swId.Weights {
 		tau := swId.Weights[i]
-		
+
 		// 1. greville_x2
 		expectedX2 := tau * tau
 		if !floatsAlmostEqual(swX2.Weights[i], expectedX2, 1e-12) {
 			t.Errorf("greville_x2 at index %d: got %.15f, want %.15f", i, swX2.Weights[i], expectedX2)
 		}
-		
+
 		// 2. greville_sin
 		expectedSin := math.Sin(tau)
 		if !floatsAlmostEqual(swSin.Weights[i], expectedSin, 1e-12) {
 			t.Errorf("greville_sin at index %d: got %.15f, want %.15f", i, swSin.Weights[i], expectedSin)
 		}
-		
+
 		// 3. greville_log
 		clampedTau := tau
 		if clampedTau < 1e-8 {
