@@ -1036,6 +1036,122 @@ class KanVisualizer:
         plt.savefig(self.results_dir / f'{self.prefix}plot_surface_2d.png', bbox_inches='tight')
         plt.show()
 
+    def plot_feature_sweep(self):
+        num_inputs = self.layers[0]
+        fig, axes = plt.subplots(1, num_inputs, figsize=(6 * num_inputs, 5))
+        if num_inputs == 1:
+            axes_flat = [axes]
+        else:
+            axes_flat = axes
+            
+        N = 100
+        x_sweep = np.linspace(0.0, 1.0, N)
+        baseline_val = 0.5
+        
+        for i in range(num_inputs):
+            ax = axes_flat[i]
+            y_pred = []
+            y_true = []
+            
+            for x_val in x_sweep:
+                # Prepare inputs: all 0.5 except the i-th feature
+                inputs = [baseline_val] * num_inputs
+                inputs[i] = x_val
+                
+                y_pred.append(self._kan_predict(*inputs))
+                if self.target_func is not None:
+                    y_true.append(self.target_func(*inputs))
+                    
+            ax.plot(x_sweep, y_pred, color='steelblue', linewidth=2.5, label='KAN Prediction')
+            if self.target_func is not None:
+                ax.plot(x_sweep, y_true, color='tomato', linestyle='--', linewidth=2, label='Target Function')
+                
+            ax.set_xlabel(f'Input x_{i} (others={baseline_val})')
+            ax.set_ylabel('Output y')
+            ax.set_title(f'Marginal Response of x_{i}')
+            ax.legend()
+            ax.grid(alpha=0.3)
+            
+        plt.suptitle('Marginal Feature Responses (Feature Sweep)', fontsize=14, fontweight='bold')
+        plt.tight_layout()
+        plt.savefig(self.results_dir / f'{self.prefix}plot_feature_sweep.png', bbox_inches='tight')
+        plt.show()
+
+    def plot_symmetry_analysis(self):
+        import itertools
+        from scipy.spatial.distance import euclidean
+        from scipy.stats import pearsonr
+        
+        edges_by_layer = {l: [] for l in range(1, len(self.layers))}
+        for key in self.edge_meta.keys():
+            norm_key = self.normalize_edge_key(key)
+            parts = norm_key.split('_')
+            layer_num = int(parts[0][1:])
+            edges_by_layer[layer_num].append(key)
+            
+        print('=' * 63)
+        print('  KAN-CPN Symmetry Analysis (Layer-wise Edge Similarity)')
+        print('=' * 63 + '\n')
+        
+        for layer_num, edges in edges_by_layer.items():
+            if len(edges) < 2:
+                continue
+                
+            print(f'  Layer {layer_num} Pairwise Edge Similarities')
+            print('  ' + '-' * 50)
+            
+            # Sort edges for consistent reporting
+            edges = sorted(edges)
+            for e1, e2 in itertools.combinations(edges, 2):
+                y1 = self.curves[e1]
+                y2 = self.curves[e2]
+                
+                l2_dist = float(euclidean(y1, y2))
+                try:
+                    corr, _ = pearsonr(y1, y2)
+                    corr = float(corr)
+                except Exception:
+                    corr = 0.0
+                    
+                symmetry_flag = ""
+                if corr > 0.99 and l2_dist < 0.5:
+                    symmetry_flag = "[HIGHLY SYMMETRIC]"
+                elif corr > 0.90:
+                    symmetry_flag = "[CORRELATED]"
+                elif corr < -0.90:
+                    symmetry_flag = "[ANTI-SYMMETRIC]"
+                    
+                print(f'  {e1} vs {e2:<6} : L2 Dist = {l2_dist:6.3f}, Pearson = {corr:6.3f}  {symmetry_flag}')
+            print()
+            
+        # Optional: Heatmap for Layer 1 if it has > 1 edges (e.g., 2-2-1)
+        layer1_edges = sorted(edges_by_layer.get(1, []))
+        if len(layer1_edges) > 1:
+            n = len(layer1_edges)
+            dist_matrix = np.zeros((n, n))
+            for i in range(n):
+                for j in range(n):
+                    dist_matrix[i, j] = float(euclidean(self.curves[layer1_edges[i]], self.curves[layer1_edges[j]]))
+                    
+            fig, ax = plt.subplots(figsize=(6, 5))
+            im = ax.imshow(dist_matrix, cmap='viridis_r')
+            ax.set_xticks(range(n))
+            ax.set_yticks(range(n))
+            ax.set_xticklabels(layer1_edges)
+            ax.set_yticklabels(layer1_edges)
+            fig.colorbar(im, label='L2 Distance (Lower is more symmetric)')
+            ax.set_title('Layer 1 Edge Symmetry (L2 Distance Matrix)')
+            
+            for i in range(n):
+                for j in range(n):
+                    val = dist_matrix[i, j]
+                    color = 'w' if val < (dist_matrix.max() / 2) else 'k'
+                    ax.text(j, i, f'{val:.2f}', ha='center', va='center', color=color)
+                    
+            plt.tight_layout()
+            plt.savefig(self.results_dir / f'{self.prefix}plot_symmetry_analysis.png', bbox_inches='tight')
+            plt.show()
+
     def generate_all_plots(self):
         self.plot_loss_curves()
         self.plot_loss_log()
@@ -1053,5 +1169,7 @@ class KanVisualizer:
         self.plot_pred_vs_true_train()
         self.plot_pred_vs_true_test()
         self.plot_predictions_by_feature()
+        self.plot_feature_sweep()
         self.plot_surface_2d()
         self.plot_bland_altman()
+        self.plot_symmetry_analysis()
