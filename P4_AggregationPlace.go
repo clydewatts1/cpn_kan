@@ -7,28 +7,26 @@ package main
 // T4_1 and T4_2 run concurrently and will arrive in P4 at slightly different times.
 // P4 must hold the first arrival and wait for its partner before the token is "ready".
 type activatedPair struct {
-	// values maps featureIndex -> activated scalar.
-	// e.g. values[0] = phi(x1), values[1] = phi(x2)
-	values map[int]float64
+	// values maps featureIndex -> activated scalar array.
+	// e.g. values[0] = [B] activations for feature 0
+	values map[int][]float64
 
-	// y is the true target, carried forward for T5 to use in logging.
-	// Both T4_1 and T4_2 carry Y, so we just take whichever arrives first.
+	// y is the true target array [B], carried forward for T5.
 	y []float64
 
-	// traceID is kept here for convenience when building the output Envelope
-	traceID uint64
+	// traceIDs is kept here for convenience when building the output token
+	traceIDs []uint64
 }
 
 // AggregatedToken is what P4 sends to T5 once BOTH features for a TraceID have arrived.
 // It contains the full activated vector [phi(x1), phi(x2)] plus the target Y.
 type AggregatedToken struct {
-	TraceID uint64
-	Phi     []float64 // [phi(x1), phi(x2), ...] — all activated features, in order
-	Y       []float64 // True target for this sample
+	BatchID  uint64
+	TraceIDs []uint64
+	Phi      [][]float64 // [phi(x1)[B], phi(x2)[B], ...]
+	Y        []float64
 }
 
-// AggregatedTokenRequest is how T5 asks P4 for a complete token.
-// Same Peek/Consume two-phase pattern as the other Places.
 type AggregatedTokenRequest struct {
 	TraceID  uint64
 	PeekOnly bool
@@ -43,9 +41,9 @@ type AggregatedTokenRequest struct {
 // ingress         : channel receiving Envelopes from T4_1 and T4_2
 // requests        : channel receiving queries from T5
 // numFeatures     : how many features to wait for before a token is "ready" (2 in our case)
-func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedTokenRequest, numFeatures int) {
+func P4_AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan AggregatedTokenRequest, numFeatures int) {
 	// pending holds partial tokens — arrived from one T4 but still waiting for the other.
-	// Key = TraceID
+	// Key = TraceID (first TraceID in the batch)
 	pending := make(map[uint64]*activatedPair)
 
 	// ready holds fully assembled tokens — both features arrived, waiting for T5.
@@ -58,7 +56,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 	logln("[P4: Aggregation Place] Booted up. Waiting for activated features...")
 
 	for {
-		if ingress == nil && requests == nil {
+		if ingressPlace == nil && requests == nil {
 			// Educational Comment for Beginner Go Programmers:
 			// Replacing `fmt.Println` with `logln` to gate shutdown details.
 			logln("[P4: Aggregation Place] Requests and ingress closed. Shutting down.")
@@ -68,7 +66,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 		select {
 
 		// EVENT A: A T4 worker pushes an activated feature token in.
-		case token, ok := <-ingress:
+		case token, ok := <-ingressPlace.Queue:
 			if !ok {
 				for _, reqs := range pendingRequests {
 					for _, req := range reqs {
@@ -76,7 +74,7 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 					}
 				}
 				pendingRequests = make(map[uint64][]AggregatedTokenRequest)
-				ingress = nil // No more activated features coming in.
+				ingressPlace = nil // No more activated features coming in.
 
 				// Educational Comment for Beginner Go Programmers:
 				// Conditional log helper.
@@ -84,50 +82,57 @@ func P4_AggregationPlace(ingress <-chan Envelope, requests <-chan AggregatedToke
 				continue
 			}
 
-			traceID := token.TraceID
-			featureIdx := token.FeatureIndices[0] // Which feature is this? (0 or 1)
-			activatedVal := token.X[0]            // The phi(x) scalar
+			batchID := token.BatchID
+			traceID := token.TraceIDs[0]
+			featureIdx := token.Payload.FeatureIndices[0] // Which feature is this? (0 or 1)
 
-			// Look up or create the partial pair for this TraceID
+			// Extract B scalar activations
+			B := len(token.Payload.X)
+			activatedVals := make([]float64, B)
+			for b := 0; b < B; b++ {
+				activatedVals[b] = token.Payload.X[b][0]
+			}
+
+			// Look up or create the partial pair for this traceID
 			pair, exists := pending[traceID]
 			if !exists {
-				// First feature to arrive for this TraceID — create a new slot
+				// First feature to arrive for this traceID — create a new slot
 				pair = &activatedPair{
-					values:  make(map[int]float64),
-					y:       token.Y,
-					traceID: traceID,
+					values:   make(map[int][]float64),
+					y:        token.Payload.Y,
+					traceIDs: token.TraceIDs,
 				}
 				pending[traceID] = pair
 			}
 
-			// Store this feature's activated value
-			pair.values[featureIdx] = activatedVal
+			// Store this feature's activated values
+			pair.values[featureIdx] = activatedVals
 
 			// Educational Comment for Beginner Go Programmers:
 			// Replacing `fmt.Printf` with `logf` to conditionalize token-level receipt logs.
-			logf("[P4: Aggregation Place] TraceID %d — received feature [%d] = %.6f. Have %d/%d features.\n",
-				traceID, featureIdx, activatedVal, len(pair.values), numFeatures)
+			logf("[P4: Aggregation Place] TraceID %d — received feature [%d]. Have %d/%d features.\n",
+				traceID, featureIdx, len(pair.values), numFeatures)
 
-			// Check if ALL features for this TraceID have now arrived
+			// Check if ALL features for this traceID have now arrived
 			if len(pair.values) == numFeatures {
 				// Assemble the full Phi vector in feature-index order
-				phi := make([]float64, numFeatures)
+				phi := make([][]float64, numFeatures)
 				for i := 0; i < numFeatures; i++ {
 					phi[i] = pair.values[i]
 				}
 
 				// Move from 'pending' to 'ready'
 				ready[traceID] = AggregatedToken{
-					TraceID: traceID,
-					Phi:     phi,
-					Y:       pair.y,
+					BatchID:  batchID,
+					TraceIDs: pair.traceIDs,
+					Phi:      phi,
+					Y:        pair.y,
 				}
 				delete(pending, traceID)
 
 				// Educational Comment for Beginner Go Programmers:
 				// Replacing token completeness print with conditional `logf`.
-				logf("[P4: Aggregation Place] TraceID %d is COMPLETE. Phi: %v — ready for T5.\n",
-					traceID, phi)
+				logf("[P4: Aggregation Place] TraceID %d is COMPLETE. ready for T5.\n", traceID)
 
 				if waiting, exists := pendingRequests[traceID]; exists {
 					for _, req := range waiting {

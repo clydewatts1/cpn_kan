@@ -42,13 +42,13 @@ func (b *LutBackpropEdgeTransition) Run(
 ) {
 	defer wg.Done()
 
-	basisInbox := make(chan *Envelope)
 	pwInbox := make(chan *LutWeights)
 	ackInbox := make(chan bool)
 
 	expectedID := uint64(1)
 	for {
-		var errVal float64
+		// Read B error values from the loss/grad stream.
+		var errVals []float64
 		if pLossStream != nil {
 			tok, ok := <-pLossStream
 			if !ok {
@@ -57,9 +57,8 @@ func (b *LutBackpropEdgeTransition) Run(
 			if len(tok.TraceIDs) == 0 || len(tok.Payload.Errors) == 0 {
 				continue
 			}
-			errVal = tok.Payload.Errors[0]
+			errVals = tok.Payload.Errors // [B]
 		} else {
-			// pGradStream path for layer-1 edges
 			tok, ok := <-pGradStream
 			if !ok {
 				return
@@ -67,103 +66,64 @@ func (b *LutBackpropEdgeTransition) Run(
 			if len(tok.TraceIDs) == 0 || len(tok.Payload.Grads) == 0 {
 				continue
 			}
-			errVal = tok.Payload.Grads[0]
+			errVals = tok.Payload.Grads // [B]
 		}
 
-		var basisToken *Envelope
-		if basisStream != nil {
-			tok, ok := <-basisStream
-			if !ok {
-				return
-			}
-			if len(tok.TraceIDs) == 0 || len(tok.Payload.X) == 0 || len(tok.Payload.Y) == 0 {
-				continue
-			}
-			basisToken = &Envelope{
-				TraceID: tok.TraceIDs[0],
-				X:       tok.Payload.X[0],
-				Y:       []float64{tok.Payload.Y[0]},
-			}
-		} else {
-			basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
-			basisToken = <-basisInbox
-			if basisToken == nil {
-				return
-			}
+		B := len(errVals)
+
+		// Read B basis values.
+		basisTok, ok := <-basisStream
+		if !ok {
+			return
 		}
 
 		pwReads <- WeightReadRequest{ReplyToLut: pwInbox}
 		lw := <-pwInbox
 
-		x := basisToken.X[b.inputIndex]
-
-		// Educational Comment for Beginner Go Programmers:
-		// We compute the floating-point multiplier from the bit shift.
 		multiplier := float64(int(1 << lw.ScaleShift))
-
-		// Convert the float64 basis feature x to its quantized integer representation
-		xInt := int32(x * multiplier)
-
-		// Lookup index using quantized integer variables
-		idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
-
-		newLUT := make([]int32, lw.NumBins)
-		copy(newLUT, lw.LUT)
-
-		// 1. THE WIDE GAUSSIAN NEIGHBORHOOD + L2 REGULARIZATION (The "Trust" Mechanism)
-		// We cast lw.NumBins to int so we can perform index addition and subtraction safely.
 		radius := int(lw.NumBins) / 6
 
-		for offset := -radius; offset <= radius; offset++ {
-			targetIdx := int(idx) + offset
+		weightedBasisSums := make([]float64, B)
 
-			// Ensure we do not trigger out-of-bounds slice accesses
-			if targetIdx >= 0 && targetIdx < int(lw.NumBins) {
-				dist := float64(offset) / float64(radius)
+		for sample := 0; sample < B; sample++ {
+			x := basisTok.Payload.X[sample][b.inputIndex]
+			err := errVals[sample]
 
-				// Standard Gaussian neighborhood bell curve
-				weight := math.Exp(-2.5 * dist * dist)
+			xInt := int32(x * multiplier)
+			idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
 
-				// Calculate gradient update in floating point, then scale it up to fixed-point integer space
-				update := b.learningRate * errVal * weight
-				updateInt := int32(math.Round(update * multiplier))
+			for offset := -radius; offset <= radius; offset++ {
+				targetIdx := int(idx) + offset
+				if targetIdx >= 0 && targetIdx < int(lw.NumBins) {
+					dist := float64(offset) / float64(radius)
+					weight := math.Exp(-2.5 * dist * dist)
 
-				// L2 Weight Decay (Gravity) in integer domain.
-				// Since decayRate is 0.0001 (0.01% or 1/10000), we can write this using integer division.
-				decayInt := newLUT[targetIdx] / 10000
+					update := b.learningRate * err * weight
+					updateInt := int32(math.Round(update * multiplier))
+					decayInt := lw.LUT[targetIdx] / 10000
 
-				// Accumulate the quantized update and apply weight decay to the integer slice element
-				newLUT[targetIdx] += (updateInt - decayInt)
+					lw.LUT[targetIdx] += (updateInt - decayInt)
+				}
 			}
+
+			// Chain rule upstream gradient for this sample
+			phiVal := float64(lw.LUT[idx]) / multiplier
+			weightedBasisSums[sample] = err * phiVal
 		}
 
-		// Push the quantized integer slice to the Place for storage
-		pwUpdates <- WeightUpdateRequest{NewLutWeights: newLUT, IsLut: true, ReplyTo: ackInbox}
+		pwUpdates <- WeightUpdateRequest{NewLutWeights: lw.LUT, IsLut: true, ReplyTo: ackInbox}
 		<-ackInbox
 
-		// 2. CHAIN RULE (Reverted to Match Original Engine)
-		// SESSION D: Route gradient write to new p_grad_in Place when available;
-		// fall through to legacy gradIngress only when no new path exists.
-		// PHASE E: DELETE the else branch when legacy channels are removed.
+		// Emit upstream gradient if this is a layer-2 edge.
 		if gradPlace != nil {
-			phiVal := float64(lw.LUT[idx]) / multiplier
 			_ = gradPlace.Put(context.Background(), Token[GradientPayload]{
-				BatchID:  1, // tok is not in scope, hardcoding B=1 BatchID
-				TraceIDs: []uint64{expectedID},
+				BatchID:  basisTok.BatchID,
+				TraceIDs: basisTok.TraceIDs,
 				Payload: GradientPayload{
 					HiddenIndex: b.srcNodeIndex,
-					Grads:       []float64{errVal * phiVal},
+					Grads:       weightedBasisSums, // [B] upstream gradients
 				},
 			})
-		} else if gradIngress != nil {
-			// Convert the quantized activation back to float64 to compute the gradient
-			phiVal := float64(lw.LUT[idx]) / multiplier
-			gradIngress <- GradientToken{
-				TraceID:     expectedID,
-				HiddenIndex: b.srcNodeIndex,
-				// Scale back output activation to match float64 chain rule expectations
-				UpstreamGrad: errVal * phiVal,
-			}
 		}
 
 		expectedID++

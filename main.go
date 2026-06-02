@@ -977,7 +977,7 @@ func runTrainingCycle(
 		// go P_Grad_GradientPlace(pGradIngress[l-1], pGradRequests[l-1], layers[l+1], layers[l-1])
 	}
 
-	p4Ingress := make(chan Envelope, 20)
+	p4Ingress := NewPlace[ForwardPayload]("p4_in", 20)
 	p4Requests := make(chan AggregatedTokenRequest, 20)
 	go P4_AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
 
@@ -1026,7 +1026,7 @@ func runTrainingCycle(
 				if l < len(layers)-2 {
 					dstIng = nil // Placeholder for deprecated logic
 				} else {
-					dstIng = p4Ingress
+					dstIng = nil // p4 is now a Place!
 				}
 
 				var vaultIng chan<- Envelope
@@ -1038,6 +1038,8 @@ func runTrainingCycle(
 				var dstPlc *Place[ForwardPayload]
 				if l < len(layers)-2 {
 					dstPlc = pHIn[l][j]
+				} else {
+					dstPlc = p4Ingress
 				}
 
 				wg.Add(1)
@@ -1055,7 +1057,7 @@ func runTrainingCycle(
 	wg.Add(1)
 	go T5_SumTransition(
 		p4Requests,
-		pLoss,        // SESSION E: new BroadcastPlace path
+		pLoss, // SESSION E: new BroadcastPlace path
 		totalRows,
 		&wg,
 	)
@@ -1198,7 +1200,7 @@ func runTrainingCycle(
 		}
 		close(pGradIngress[l])
 	}
-	close(p4Ingress)
+	close(p4Ingress.Queue)
 
 	time.Sleep(50 * time.Millisecond)
 

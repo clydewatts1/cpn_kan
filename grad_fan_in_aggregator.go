@@ -7,15 +7,15 @@ import (
 	"sync"
 )
 
-// gradAccKey identifies one gradient accumulation bucket by BatchID and hidden node.
+// gradAccKey identifies one gradient accumulation bucket by TraceID and hidden node.
 type gradAccKey struct {
-	batchID     uint64
+	traceID     uint64
 	hiddenIndex int
 }
 
-// gradAcc holds the partial gradient sum for one (BatchID, hiddenIndex) pair.
+// gradAcc holds the partial gradient sum for one (TraceID, hiddenIndex) pair.
 type gradAcc struct {
-	sum      float64
+	sums     []float64 // [B] partial gradient sums
 	received int
 	traceIDs []uint64
 }
@@ -63,33 +63,31 @@ func RunGradFanInAggregator(
 			return
 		}
 
-		// B=1 assertion — same constraint as FanInAggregator.
-		// Update when the network supports B>1 throughout.
-		if len(tok.TraceIDs) != 1 {
-			slog.Error("GradFanInAggregator received B>1 token, not yet supported",
-				"hiddenIndex", hiddenIndex,
-				"batchID", tok.BatchID,
-				"size", len(tok.TraceIDs))
-			out.Close()
-			return
+		B := len(tok.TraceIDs)
+		if B == 0 {
+			continue
 		}
 
-		if len(tok.Payload.Grads) == 0 {
-			slog.Warn("GradFanInAggregator received token with empty Grads, skipping",
+		if len(tok.Payload.Grads) != B {
+			slog.Warn("GradFanInAggregator received token with invalid Grads length, skipping",
 				"hiddenIndex", hiddenIndex, "batchID", tok.BatchID)
 			continue
 		}
 
-		k := gradAccKey{batchID: tok.BatchID, hiddenIndex: tok.Payload.HiddenIndex}
+		traceID := tok.TraceIDs[0]
+		k := gradAccKey{traceID: traceID, hiddenIndex: tok.Payload.HiddenIndex}
 		acc, exists := state[k]
 		if !exists {
 			acc = &gradAcc{
+				sums:     make([]float64, B),
 				traceIDs: slices.Clone(tok.TraceIDs),
 			}
 			state[k] = acc
 		}
 
-		acc.sum += tok.Payload.Grads[0]
+		for b := 0; b < B; b++ {
+			acc.sums[b] += tok.Payload.Grads[b]
+		}
 		acc.received++
 
 		if acc.received == numInputs {
@@ -98,7 +96,7 @@ func RunGradFanInAggregator(
 				TraceIDs: acc.traceIDs,
 				Payload: GradientPayload{
 					HiddenIndex: tok.Payload.HiddenIndex,
-					Grads:       []float64{acc.sum},
+					Grads:       acc.sums,
 				},
 			}
 			if err := out.Put(ctx, outTok); err != nil {

@@ -108,7 +108,6 @@ type WeightUpdateRequest struct {
 	ReplyTo chan bool
 }
 
-
 // GradientToken carries the upstream gradient ∂L/∂h from layer 2 backprop
 // to layer 1 backprop. One token per hidden node per training sample.
 // T7_20 and T7_21 produce these. T7_00, T7_01, T7_10, T7_11 consume them.

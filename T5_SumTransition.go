@@ -40,32 +40,33 @@ func T5_SumTransition(
 			return
 		}
 
-		// Sum all activated features: prediction = phi(X[0]) + phi(X[1]) + ...
-		prediction := 0.0
-		for _, phi := range token.Phi {
-			prediction += phi
-		}
+		B := len(token.TraceIDs)
+		errors := make([]float64, B)
+		for sample := 0; sample < B; sample++ {
+			prediction := 0.0
+			for _, phiVec := range token.Phi {
+				prediction += phiVec[sample] // phiVec is [B] activations for one edge
+			}
+			errors[sample] = token.Y[sample] - prediction
 
-		trueY := token.Y[0]
-		errorVal := trueY - prediction
+			// Educational Comment for Beginner Go Programmers:
+			// `logf` formats this output just like `fmt.Printf` but respects the `verbose` flag.
+			logf("[T5: Sum] TraceID %d | Prediction: %.6f | True Y: %.6f | Error: %.6f\n",
+				token.TraceIDs[sample], prediction, token.Y[sample], errors[sample])
+		}
 
 		// Write the error token to the loss BroadcastPlace.
 		if pLoss != nil {
 			_ = pLoss.Put(context.Background(), Token[ErrorPayload]{
-				BatchID:  token.TraceID,
-				TraceIDs: []uint64{token.TraceID},
+				BatchID:  token.BatchID,
+				TraceIDs: token.TraceIDs,
 				Payload: ErrorPayload{
-					Errors: []float64{errorVal},
+					Errors: errors,
 				},
 			})
 		}
 
-		// Educational Comment for Beginner Go Programmers:
-		// `logf` formats this output just like `fmt.Printf` but respects the `verbose` flag.
-		logf("[T5: Sum] TraceID %d | Phi: %v | Prediction: %.6f | True Y: %.6f | Error: %.6f\n",
-			token.TraceID, token.Phi, prediction, trueY, errorVal)
-
-		expectedID++
+		expectedID += uint64(B)
 		if expectedID > uint64(totalExpected) {
 			// Educational Comment for Beginner Go Programmers:
 			// Mutes the final completion logs of T5 if verbose mode is disabled.

@@ -115,7 +115,7 @@ func TestFanInAggregator_TwoBatchesInterleaved(t *testing.T) {
 	wg.Wait()
 }
 
-func TestFanInAggregator_BatchSizeGreaterThanOneRejected(t *testing.T) {
+func TestFanInAggregator_BatchSizeTwoHandled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -125,24 +125,33 @@ func TestFanInAggregator_BatchSizeGreaterThanOneRejected(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go RunFanInAggregator(ctx, in, out, 1, 0, 0, SumStrategy[float64]{}, &wg)
+	go RunFanInAggregator(ctx, in, out, 2, 0, 0, SumStrategy[float64]{}, &wg)
 
-	// Send a B=2 token — should be rejected and trigger shutdown.
-	bad := Token[ForwardPayload]{
+	// Two contributions for a B=2 batch.
+	_ = in.Put(ctx, Token[ForwardPayload]{
 		BatchID:  1,
 		TraceIDs: []uint64{1, 2},
 		Payload: ForwardPayload{
-			X:              [][]float64{{1.0}, {2.0}},
-			Y:              []float64{0.5, 0.6},
-			FeatureIndices: []int{0},
+			X: [][]float64{{0.3}, {0.7}},
+			Y: []float64{1.0, 1.0},
 		},
-	}
-	_ = in.Put(ctx, bad)
+	})
+	_ = in.Put(ctx, Token[ForwardPayload]{
+		BatchID:  1,
+		TraceIDs: []uint64{1, 2},
+		Payload: ForwardPayload{
+			X: [][]float64{{0.4}, {0.6}},
+			Y: []float64{1.0, 1.0},
+		},
+	})
 
-	// Subscriber channel should close because the aggregator called out.Close().
-	_, stillOpen := <-out.Subscriber(0)
-	if stillOpen {
-		t.Errorf("subscriber channel still open; aggregator should have shut down")
+	got := <-out.Subscriber(0)
+	tol := 1e-9
+	if d := got.Payload.X[0][0] - 0.7; d > tol || d < -tol {
+		t.Errorf("sample 0 sum = %v, want 0.7", got.Payload.X[0][0])
+	}
+	if d := got.Payload.X[1][0] - 1.3; d > tol || d < -tol {
+		t.Errorf("sample 1 sum = %v, want 1.3", got.Payload.X[1][0])
 	}
 
 	in.Close()

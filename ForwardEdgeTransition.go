@@ -53,95 +53,67 @@ func (t *ForwardEdgeTransition) Run(
 ) {
 	defer wg.Done()
 
-	srcInbox := make(chan *Envelope)
 	pwInbox := make(chan *SplineWeights)
 
 	expectedID := uint64(1)
 	for {
-		var token *Envelope
-		if srcStream != nil {
-			streamTok, ok := <-srcStream
-			if !ok {
-				return
-			}
-			if len(streamTok.TraceIDs) == 0 || len(streamTok.Payload.X) == 0 || len(streamTok.Payload.Y) == 0 {
-				continue
-			}
-			token = &Envelope{
-				TraceID:        streamTok.TraceIDs[0],
-				FeatureIndices: []int{t.fromIndex},
-				X:              streamTok.Payload.X[0],
-				Y:              []float64{streamTok.Payload.Y[0]},
-			}
-		} else {
-			// Ask the source place to consume the next token for this TraceID.
-			// The place itself queues the request until the token exists.
-			srcRequests <- TokenRequest{TraceID: expectedID, PeekOnly: false, ReplyTo: srcInbox}
-			token = <-srcInbox
-			if token == nil {
-				return
-			}
+		streamTok, ok := <-srcStream
+		if !ok {
+			return
 		}
 
-		// Fetch the current weights from this edge's dedicated weight place.
-		// The snapshot comes from P_W, so the worker stays stateless.
+		B := len(streamTok.TraceIDs)
+		if B == 0 {
+			continue
+		}
+
+		// One weight read serves the entire batch.
 		pwReads <- WeightReadRequest{ReplyTo: pwInbox}
 		sw := <-pwInbox
 
-		x := token.X[0]
-		phiVal := EvaluateSpline(x, sw.Weights, sw.Grid, sw.Order)
+		// Evaluate B samples with the same weight snapshot.
+		phiVals := make([]float64, B)
+		xVals := make([]float64, B)
+		for b := 0; b < B; b++ {
+			xVals[b] = streamTok.Payload.X[b][0]
+			phiVals[b] = EvaluateSpline(xVals[b], sw.Weights, sw.Grid, sw.Order)
+		}
 
-		// Layer-2 edges also preserve the raw hidden activation h for backprop.
-		// We intentionally copy the pre-activation value, not phi(h), because
-		// the backward pass must re-evaluate the basis functions at h itself.
-		// SESSION C.2a/C.2c: route vault write to BroadcastPlace when available;
-		// fall through to legacy vaultIngress only when no broadcast path exists.
-		// PHASE C.3: DELETE the else branch when legacy channels are removed.
+		// Write vault copy (B pre-activation values) for backprop.
 		if vaultBroadcast != nil {
+			vaultX := make([][]float64, B)
+			for b := 0; b < B; b++ {
+				vaultX[b] = []float64{xVals[b]}
+			}
 			_ = vaultBroadcast.Put(context.Background(), Token[ForwardPayload]{
-				BatchID:  token.TraceID,
-				TraceIDs: []uint64{token.TraceID},
+				BatchID:  streamTok.BatchID,
+				TraceIDs: streamTok.TraceIDs,
 				Payload: ForwardPayload{
-					X:              [][]float64{{x}},
-					Y:              token.Y,
+					X:              vaultX,
+					Y:              streamTok.Payload.Y,
 					FeatureIndices: []int{t.fromIndex},
 				},
 			})
-		} else if vaultIngress != nil {
-			vaultIngress <- Envelope{
-				TraceID:        token.TraceID,
-				FeatureIndices: []int{t.fromIndex},
-				X:              []float64{x},
-				Y:              token.Y,
-			}
 		}
 
-		// Send the activated edge output into the next place in the net.
-		// FeatureIndices carries the source identity so downstream fan-in places
-		// can put each contribution into the correct slot.
-		// SESSION C.2c: route to new p_h_in Place when available; fall through
-		// to legacy dstIngress only when no new path exists (output-layer edges).
-		// PHASE C.3: DELETE the else branch when legacy channels are removed.
+		// Write B activated outputs as one token.
 		if dstPlace != nil {
+			dstX := make([][]float64, B)
+			for b := 0; b < B; b++ {
+				dstX[b] = []float64{phiVals[b]}
+			}
 			_ = dstPlace.Put(context.Background(), Token[ForwardPayload]{
-				BatchID:  token.TraceID,
-				TraceIDs: []uint64{token.TraceID},
+				BatchID:  streamTok.BatchID,
+				TraceIDs: streamTok.TraceIDs,
 				Payload: ForwardPayload{
-					X:              [][]float64{{phiVal}},
-					Y:              token.Y,
+					X:              dstX,
+					Y:              streamTok.Payload.Y,
 					FeatureIndices: []int{t.fromIndex},
 				},
 			})
-		} else {
-			dstIngress <- Envelope{
-				TraceID:        token.TraceID,
-				FeatureIndices: []int{t.fromIndex},
-				X:              []float64{phiVal},
-				Y:              token.Y,
-			}
 		}
 
-		expectedID++
+		expectedID += uint64(B)
 		if expectedID > uint64(totalExpected) {
 			return
 		}

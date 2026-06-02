@@ -85,16 +85,13 @@ func (b *BackpropEdgeTransition) Run(
 ) {
 	defer wg.Done()
 
-	basisInbox := make(chan *Envelope)
 	pwInbox := make(chan *SplineWeights)
 	ackInbox := make(chan bool)
 
 	expectedID := uint64(1)
 	for {
-		// Step 1: obtain the gradient signal for this sample.
-		// Layer 2 uses the scalar prediction error from P_Loss.
-		// Layer 1 uses the upstream hidden gradient from P_Grad.
-		var errVal float64
+		// Read B error values from the loss/grad stream.
+		var errVals []float64
 		if pLossStream != nil {
 			tok, ok := <-pLossStream
 			if !ok {
@@ -103,9 +100,8 @@ func (b *BackpropEdgeTransition) Run(
 			if len(tok.TraceIDs) == 0 || len(tok.Payload.Errors) == 0 {
 				continue
 			}
-			errVal = tok.Payload.Errors[0]
+			errVals = tok.Payload.Errors // [B]
 		} else {
-			// pGradStream path for layer-1 edges
 			tok, ok := <-pGradStream
 			if !ok {
 				return
@@ -113,76 +109,55 @@ func (b *BackpropEdgeTransition) Run(
 			if len(tok.TraceIDs) == 0 || len(tok.Payload.Grads) == 0 {
 				continue
 			}
-			errVal = tok.Payload.Grads[0]
+			errVals = tok.Payload.Grads // [B]
 		}
 
-		// Step 2: read the value at which the basis functions must be re-evaluated.
-		// For layer 1 this comes from a dedicated S10 broadcast subscriber.
-		// For deeper layers we keep the existing request path from hidden vault places.
-		var basisToken *Envelope
-		if basisStream != nil {
-			tok, ok := <-basisStream
-			if !ok {
-				return
-			}
-			if len(tok.TraceIDs) == 0 || len(tok.Payload.X) == 0 || len(tok.Payload.Y) == 0 {
-				continue
-			}
-			basisToken = &Envelope{
-				TraceID: tok.TraceIDs[0],
-				X:       tok.Payload.X[0],
-				Y:       []float64{tok.Payload.Y[0]},
-			}
-		} else {
-			basisRequests <- TokenRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: basisInbox}
-			basisToken = <-basisInbox
-			if basisToken == nil {
-				return
-			}
+		B := len(errVals)
+
+		// Read B basis values.
+		basisTok, ok := <-basisStream
+		if !ok {
+			return
 		}
 
-		// Step 3: read the current spline weights for this edge.
+		// One weight read for the entire batch.
 		pwReads <- WeightReadRequest{ReplyTo: pwInbox}
 		sw := <-pwInbox
 
-		x := basisToken.X[b.inputIndex]
 		numBasis := b.gridSize + b.order
-		newWeights := make([]float64, numBasis)
-		weightedBasisSum := 0.0
+		gradAccum := make([]float64, numBasis)  // accumulated gradient across B samples
+		weightedBasisSums := make([]float64, B) // per-sample, for upstream gradient
 
-		// Step 4: compute each local basis value, accumulate the upstream chain
-		// term, and produce the next weight vector using the same gradient rule
-		// as the existing edge-specific implementations.
-		for i := 0; i < numBasis; i++ {
-			bv := basisFunction(i, b.order, x, sw.Grid)
-			weightedBasisSum += sw.Weights[i] * bv
-			newWeights[i] = sw.Weights[i] + 2*b.learningRate*errVal*bv
+		for sample := 0; sample < B; sample++ {
+			x := basisTok.Payload.X[sample][b.inputIndex]
+			err := errVals[sample]
+			sum := 0.0
+			for i := 0; i < numBasis; i++ {
+				bv := basisFunction(i, b.order, x, sw.Grid)
+				sum += sw.Weights[i] * bv
+				gradAccum[i] += 2 * b.learningRate * err * bv
+			}
+			weightedBasisSums[sample] = err * sum
 		}
 
-		// Step 5: commit the weight update back into the edge's P_W place.
+		// One weight write for the entire batch.
+		newWeights := make([]float64, numBasis)
+		for i := 0; i < numBasis; i++ {
+			newWeights[i] = sw.Weights[i] + gradAccum[i]
+		}
 		pwUpdates <- WeightUpdateRequest{NewWeights: newWeights, ReplyTo: ackInbox}
 		<-ackInbox
 
-		// Step 6: layer-2 edges emit dL/dh so the layer-1 workers can continue
-		// the chain rule. Layer-1 edges pass nil here, so the backward chain ends.
-		// SESSION D: Route gradient write to new p_grad_in Place when available;
-		// fall through to legacy gradIngress only when no new path exists.
-		// PHASE E: DELETE the else branch when legacy channels are removed.
+		// Emit upstream gradient if this is a layer-2 edge.
 		if gradPlace != nil {
 			_ = gradPlace.Put(context.Background(), Token[GradientPayload]{
-				BatchID:  1, // tok is not in scope, hardcoding B=1 BatchID
-				TraceIDs: []uint64{expectedID},
+				BatchID:  basisTok.BatchID,
+				TraceIDs: basisTok.TraceIDs,
 				Payload: GradientPayload{
 					HiddenIndex: b.srcNodeIndex,
-					Grads:       []float64{errVal * weightedBasisSum},
+					Grads:       weightedBasisSums, // [B] upstream gradients
 				},
 			})
-		} else if gradIngress != nil {
-			gradIngress <- GradientToken{
-				TraceID:      expectedID,
-				HiddenIndex:  b.srcNodeIndex,
-				UpstreamGrad: errVal * weightedBasisSum,
-			}
 		}
 
 		expectedID++

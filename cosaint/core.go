@@ -139,7 +139,8 @@ type Transition[T any] struct {
 // It runs an infinite loop: Take → Transform → Put.
 //
 // BEGINNER GO NOTE: This function is designed to be launched with `go`:
-//   go myTransition.FireLoop()
+//
+//	go myTransition.FireLoop()
 //
 // Once started, it blocks on `t.In.Take()` whenever the input channel is empty,
 // consuming no CPU while waiting (Go's scheduler parks the goroutine).
