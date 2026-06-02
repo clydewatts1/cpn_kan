@@ -1,8 +1,8 @@
-pred_tol=4.955805e-05
+pred_tol=5.099020e-05
 loss_tol=1.000000e-09
-max_pred_std=4.955805e-06
-max_train_pred_std=4.690416e-06
-max_test_pred_std=4.955805e-06
+max_pred_std=5.099020e-06
+max_train_pred_std=5.099020e-06
+max_test_pred_std=4.758151e-06
 loss_std=0.000000e+00
 loss_mean=1.600000e-04
 n_baseline_runs=5
