@@ -981,9 +981,16 @@ func runTrainingCycle(
 	p4Requests := make(chan AggregatedTokenRequest, 20)
 	go P4_AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
 
-	pLossIngress := make(chan ErrorToken, 20)
-	pLossRequests := make(chan ErrorRequest, 20)
-	go P_Loss_LossPlace(pLossIngress, pLossRequests)
+	// SESSION E: Replace P_Loss actor with BroadcastPlace[ErrorPayload].
+	// numLossConsumers = number of layer-2 backprop edges (one per output node × hidden nodes).
+	// For [2,N,1] topology this equals len(layer-2 edges) = layers[len(layers)-2].
+	numLossConsumers := layers[len(layers)-2]
+	pLoss := NewBroadcastPlace[ErrorPayload](
+		"p_loss",
+		20,
+		numLossConsumers,
+	)
+	go pLoss.Run(context.Background())
 
 	// Dynamic WaitGroup Adding & Spawn Forward transitions:
 	wg.Add(1)
@@ -1011,26 +1018,20 @@ func runTrainingCycle(
 				if l == 0 {
 					srcStream = s3Fanouts[i].Subscriber(j)
 				} else {
-					// SESSION C.2c: read source from p_h BroadcastPlace subscriber.
-					// PHASE C.3: DELETE the pHRequests fallback branch.
 					srcStream = pH[l-1][i].Subscriber(phSubCounters[l-1][i])
 					phSubCounters[l-1][i]++
 				}
 
 				var dstIng chan<- Envelope
 				if l < len(layers)-2 {
-					dstIng = pHIngress[l][j]
+					dstIng = nil // Placeholder for deprecated logic
 				} else {
 					dstIng = p4Ingress
 				}
 
 				var vaultIng chan<- Envelope
-				if l > 0 && j == 0 {
-					vaultIng = pHVaultIngress[l-1][i]
-				}
-
 				var vaultBcast *BroadcastPlace[ForwardPayload]
-				if vaultIng != nil {
+				if l > 0 && j == 0 {
 					vaultBcast = phVault[l-1][i]
 				}
 
@@ -1052,10 +1053,16 @@ func runTrainingCycle(
 	}
 
 	wg.Add(1)
-	go T5_SumTransition(p4Requests, pLossIngress, totalRows, &wg)
+	go T5_SumTransition(
+		p4Requests,
+		pLoss,        // SESSION E: new BroadcastPlace path
+		totalRows,
+		&wg,
+	)
 
 	// Spawn Backprop edge transitions:
 	layer1BasisSub := 0
+	lossSubCounter := 0
 	// Track subscriber index per phVault — each backprop edge for layer l
 	// gets a distinct subscriber slot on the vault at layer l-1.
 	phVaultSubCounters := make([][]int, len(layers)-2)
@@ -1071,9 +1078,11 @@ func runTrainingCycle(
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 				edgeConf := edgesMap[edgeID]
 
-				var pLossReq chan<- ErrorRequest
+				var pLossStream <-chan Token[ErrorPayload]
 				if l == len(layers)-2 {
-					pLossReq = pLossRequests
+					// SESSION E: route error read to BroadcastPlace subscriber.
+					pLossStream = pLoss.Subscriber(lossSubCounter)
+					lossSubCounter++
 				}
 
 				var pGradReq chan<- GradientRequest
@@ -1123,10 +1132,34 @@ func runTrainingCycle(
 				wg.Add(1)
 				if mode == "lut" {
 					tBack := NewLutBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate)
-					go tBack.Run(pLossReq, pGradStream, pGradReq, basisStream, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradPlc, gradIng, totalRows, &wg)
+					go tBack.Run(
+						pLossStream, // NEW — first argument
+						pGradStream,
+						pGradReq,
+						basisStream,
+						basisReq,
+						pwReads[edgeID],
+						pwUpdates[edgeID],
+						gradPlc,
+						gradIng,
+						totalRows,
+						&wg,
+					)
 				} else {
 					tBack := NewBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate, edgeConf.GridSize, edgeConf.Order)
-					go tBack.Run(pLossReq, pGradStream, pGradReq, basisStream, basisReq, pwReads[edgeID], pwUpdates[edgeID], gradPlc, gradIng, totalRows, &wg)
+					go tBack.Run(
+						pLossStream, // NEW — first argument
+						pGradStream,
+						pGradReq,
+						basisStream,
+						basisReq,
+						pwReads[edgeID],
+						pwUpdates[edgeID],
+						gradPlc,
+						gradIng,
+						totalRows,
+						&wg,
+					)
 				}
 			}
 		}
@@ -1148,7 +1181,6 @@ func runTrainingCycle(
 		close(pGradRequests[l])
 	}
 	close(p4Requests)
-	close(pLossRequests)
 
 	// Close all typed fan-out inputs.
 	for _, bp := range s3Fanouts {
@@ -1167,7 +1199,6 @@ func runTrainingCycle(
 		close(pGradIngress[l])
 	}
 	close(p4Ingress)
-	close(pLossIngress)
 
 	time.Sleep(50 * time.Millisecond)
 

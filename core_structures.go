@@ -108,22 +108,6 @@ type WeightUpdateRequest struct {
 	ReplyTo chan bool
 }
 
-// ErrorToken is the payload of P_Loss. T5 produces one per training sample
-// and pushes it downstream for T6 to consume during the backward pass.
-type ErrorToken struct {
-	TraceID    uint64
-	Error      float64 // TrueY - Prediction
-	Prediction float64
-	TrueY      float64
-}
-
-// ErrorRequest is how T6 queries P_Loss for a specific error token.
-// It follows the same two-phase peek/consume pattern as TokenRequest.
-type ErrorRequest struct {
-	TraceID  uint64
-	PeekOnly bool
-	ReplyTo  chan *ErrorToken
-}
 
 // GradientToken carries the upstream gradient ∂L/∂h from layer 2 backprop
 // to layer 1 backprop. One token per hidden node per training sample.

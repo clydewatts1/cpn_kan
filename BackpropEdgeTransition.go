@@ -71,7 +71,7 @@ func (b *BackpropEdgeTransition) UpdateGridSize(newSize int) {
 // the control flow simple and removes the duplicated retry code that the
 // refactor is targeting.
 func (b *BackpropEdgeTransition) Run(
-	pLossRequests chan<- ErrorRequest,
+	pLossStream <-chan Token[ErrorPayload], // SESSION E: new path
 	pGradStream <-chan Token[GradientPayload],
 	pGradRequests chan<- GradientRequest,
 	basisStream <-chan Token[ForwardPayload],
@@ -85,8 +85,6 @@ func (b *BackpropEdgeTransition) Run(
 ) {
 	defer wg.Done()
 
-	errorInbox := make(chan *ErrorToken)
-	gradInbox := make(chan *GradientToken)
 	basisInbox := make(chan *Envelope)
 	pwInbox := make(chan *SplineWeights)
 	ackInbox := make(chan bool)
@@ -97,16 +95,17 @@ func (b *BackpropEdgeTransition) Run(
 		// Layer 2 uses the scalar prediction error from P_Loss.
 		// Layer 1 uses the upstream hidden gradient from P_Grad.
 		var errVal float64
-		if pLossRequests != nil {
-			pLossRequests <- ErrorRequest{TraceID: expectedID, PeekOnly: true, ReplyTo: errorInbox}
-			errToken := <-errorInbox
-			if errToken == nil {
+		if pLossStream != nil {
+			tok, ok := <-pLossStream
+			if !ok {
 				return
 			}
-			errVal = errToken.Error
-		} else if pGradStream != nil {
-			// SESSION D: read gradient from new BroadcastPlace subscriber stream.
-			// PHASE E: DELETE the pGradRequests else-branch when P_Loss is also migrated.
+			if len(tok.TraceIDs) == 0 || len(tok.Payload.Errors) == 0 {
+				continue
+			}
+			errVal = tok.Payload.Errors[0]
+		} else {
+			// pGradStream path for layer-1 edges
 			tok, ok := <-pGradStream
 			if !ok {
 				return
@@ -115,18 +114,6 @@ func (b *BackpropEdgeTransition) Run(
 				continue
 			}
 			errVal = tok.Payload.Grads[0]
-		} else {
-			pGradRequests <- GradientRequest{
-				TraceID:     expectedID,
-				HiddenIndex: b.dstNodeIndex,
-				PeekOnly:    true,
-				ReplyTo:     gradInbox,
-			}
-			gradToken := <-gradInbox
-			if gradToken == nil {
-				return
-			}
-			errVal = gradToken.UpstreamGrad
 		}
 
 		// Step 2: read the value at which the basis functions must be re-evaluated.

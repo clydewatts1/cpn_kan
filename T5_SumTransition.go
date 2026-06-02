@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 )
 
@@ -13,7 +14,7 @@ import (
 //  5. Logs the result for inspection
 func T5_SumTransition(
 	p4Requests chan<- AggregatedTokenRequest,
-	pLossIngress chan<- ErrorToken, // Phase 2: push error downstream
+	pLoss *BroadcastPlace[ErrorPayload], // SESSION E: new path
 	totalExpected int,
 	wg *sync.WaitGroup,
 ) {
@@ -48,14 +49,15 @@ func T5_SumTransition(
 		trueY := token.Y[0]
 		errorVal := trueY - prediction
 
-		// Push the error token to P_Loss.
-		// T6_0 and T6_1 will both read this token (peek only) to compute
-		// their respective gradients on the backward pass.
-		pLossIngress <- ErrorToken{
-			TraceID:    token.TraceID,
-			Error:      errorVal,
-			Prediction: prediction,
-			TrueY:      trueY,
+		// Write the error token to the loss BroadcastPlace.
+		if pLoss != nil {
+			_ = pLoss.Put(context.Background(), Token[ErrorPayload]{
+				BatchID:  token.TraceID,
+				TraceIDs: []uint64{token.TraceID},
+				Payload: ErrorPayload{
+					Errors: []float64{errorVal},
+				},
+			})
 		}
 
 		// Educational Comment for Beginner Go Programmers:
