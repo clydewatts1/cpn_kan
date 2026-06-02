@@ -1006,6 +1006,7 @@ func runTrainingCycle(
 		phSubCounters[ll] = make([]int, layers[ll+1])
 	}
 
+	ctx := context.Background()
 	for l := 0; l < len(layers)-1; l++ {
 		inDim := layers[l]
 		outDim := layers[l+1]
@@ -1046,6 +1047,16 @@ func runTrainingCycle(
 				if mode == "lut" {
 					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
 					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)
+				} else if mode == "lut_v2" {
+					// SESSION G: EdgeTransitionWorker with LutEdgeBehaviour
+					worker := NewEdgeTransitionWorker(i, j, "T4_"+edgeID, NewLutEdgeBehaviour())
+					go worker.Run(ctx, srcStream, pwReads[edgeID], dstPlc, vaultBcast, &wg)
+				} else if mode == "spline_v2" {
+					// SESSION G: EdgeTransitionWorker with SplineEdgeBehaviour
+					edgeConf := edgesMap["T4_"+edgeID]
+					worker := NewEdgeTransitionWorker(i, j, "T4_"+edgeID,
+						NewSplineEdgeBehaviour(edgeConf.Order, edgeConf.GridSize))
+					go worker.Run(ctx, srcStream, pwReads[edgeID], dstPlc, vaultBcast, &wg)
 				} else {
 					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
 					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)

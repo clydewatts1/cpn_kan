@@ -740,19 +740,19 @@ git status --short
 
 ## 13. Session F Definition of Done
 
-- [ ] `ForwardEdgeTransition.Run` processes B samples per token with one P_W read
-- [ ] `LutForwardEdgeTransition.Run` same
-- [ ] `FanInAggregator` B=1 assertion removed — handles arbitrary B
-- [ ] `GradFanInAggregator` B=1 assertion removed — handles arbitrary B
-- [ ] `BackpropEdgeTransition.Run` accumulates B gradients with one P_W read and one P_W write
-- [ ] `LutBackpropEdgeTransition.Run` same
-- [ ] `T5_SumTransition` computes B predictions and errors per token
-- [ ] All existing tests pass
-- [ ] New `TestFanInAggregator_BatchSizeTwoHandled` test passes
-- [ ] Smoke test passes — no deadlock at `batch_size: 20`
-- [ ] Wall time per run measurably lower than pre-F baseline
-- [ ] Re-baseline committed and calibration check passes
-- [ ] Two commits: migration and re-baseline
+- [x] `ForwardEdgeTransition.Run` processes B samples per token with one P_W read
+- [x] `LutForwardEdgeTransition.Run` same
+- [x] `FanInAggregator` B=1 assertion removed — handles arbitrary B
+- [x] `GradFanInAggregator` B=1 assertion removed — handles arbitrary B
+- [x] `BackpropEdgeTransition.Run` accumulates B gradients with one P_W read and one P_W write
+- [x] `LutBackpropEdgeTransition.Run` same
+- [x] `T5_SumTransition` computes B predictions and errors per token
+- [x] All existing tests pass
+- [x] New `TestFanInAggregator_BatchSizeTwoHandled` test passes
+- [x] Smoke test passes — no deadlock at `batch_size: 20`
+- [x] Wall time per run measurably lower than pre-F baseline
+- [x] Re-baseline committed and calibration check passes
+- [x] Two commits: migration and re-baseline
 
 ---
 
