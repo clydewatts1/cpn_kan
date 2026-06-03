@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -408,6 +409,10 @@ func main() {
 		}
 	}
 
+	logicalCPUs := runtime.NumCPU()
+	cycleDurationHistory := make([]time.Duration, cfg.Training.MaxCycles+1)
+
+	baselineStart := time.Now()
 	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
 	if cfg.Blueprint.Mode == "lut" {
 		trainMSEHistory[0] = computeMSELut(rows, cfg.Network.Layers, initialLut)
@@ -430,12 +435,13 @@ func main() {
 			testMSEHistory[0] = computeMSE(testRows, cfg.Network.Layers, initialW)
 		}
 	}
+	cycleDurationHistory[0] = time.Since(baselineStart)
 
 	fmt.Printf("\n--- Multi-Cycle Training: convergence detection enabled ---\n")
 	if testRows != nil {
-		fmt.Printf("[Cycle 0 | grid=%d] Train MSE: %.6f  Test MSE: %.6f (baseline)\n", currentGridSize, trainMSEHistory[0], testMSEHistory[0])
+		fmt.Printf("[Cycle 0 | grid=%d] Train MSE: %.6f  Test MSE: %.6f (baseline) [duration: %s]\n", currentGridSize, trainMSEHistory[0], testMSEHistory[0], cycleDurationHistory[0])
 	} else {
-		fmt.Printf("[Cycle 0 | grid=%d] Initial MSE: %.6f (baseline)\n", currentGridSize, trainMSEHistory[0])
+		fmt.Printf("[Cycle 0 | grid=%d] Initial MSE: %.6f (baseline) [duration: %s]\n", currentGridSize, trainMSEHistory[0], cycleDurationHistory[0])
 	}
 
 	// Educational Comment for Beginner Go Programmers:
@@ -489,15 +495,21 @@ func main() {
 	// are appended.
 	gapHistory := make([]float64, 0, 5)
 
+	var peakGoroutines int
+	var peakHeapAlloc uint64
+
+	trainingStart := time.Now()
 	for cycle := 1; cycle <= cfg.Training.MaxCycles; cycle++ {
+		cycleStart := time.Now()
+
 		gridEventHistory[cycle] = "none"
 		canGridAdapt := (cycle - lastGridEventCycle) >= cfg.Splines.GridCooldown
 		err := runTrainingCycle(
 			cycle,
 			cfg.Training.MaxCycles,
-			cfg.Training.BatchSize, // Educational Comment: Dynamically pass the batch size from the blueprint configuration.
+			cfg.Training.BatchSize,
 			time.Duration(cfg.Training.BatchFlushMS)*time.Millisecond,
-			cfg.Data.TargetColIndex, // Pass targetColIndex to the training cycle.
+			cfg.Data.TargetColIndex,
 			cfg.Network.Layers,
 			edgeStates,
 			dataFilename,
@@ -505,6 +517,8 @@ func main() {
 			pwReads,
 			pwUpdates,
 			cfg.Blueprint.Mode,
+			&peakGoroutines,
+			&peakHeapAlloc,
 		)
 		if err != nil {
 			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
@@ -558,6 +572,10 @@ func main() {
 			}
 		}
 
+		updatePeakResources(&peakGoroutines, &peakHeapAlloc)
+		cycleDuration := time.Since(cycleStart)
+		cycleDurationHistory[cycle] = cycleDuration
+
 		actualCycles = cycle
 
 		prevMSE := trainMSEHistory[cycle-1]
@@ -575,11 +593,11 @@ func main() {
 
 		if testRows != nil {
 			if cfg.Blueprint.Mode == "lut" {
-				fmt.Printf("[Cycle %d/%d | bins=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, testMSE, arrow, math.Abs(reduction))
+				fmt.Printf("[Cycle %d/%d | bins=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train) [duration: %s]\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, testMSE, arrow, math.Abs(reduction), cycleDuration)
 			} else {
-				fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train)\n",
-					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction))
+				fmt.Printf("[Cycle %d/%d | grid=%d] Train MSE: %.6f  Test MSE: %.6f  (%s %.2f%% train) [duration: %s]\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, testMSE, arrow, math.Abs(reduction), cycleDuration)
 			}
 
 			if trainMSE > 0 && anyEdgeCanReduce(edgeStates) {
@@ -626,11 +644,11 @@ func main() {
 			}
 		} else {
 			if cfg.Blueprint.Mode == "lut" {
-				fmt.Printf("[Cycle %d/%d | bins=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, arrow, math.Abs(reduction))
+				fmt.Printf("[Cycle %d/%d | bins=%d] MSE: %.6f  (%s %.2f%% from previous) [duration: %s]\n",
+					cycle, cfg.Training.MaxCycles, edgeStates[0].LutBins, trainMSE, arrow, math.Abs(reduction), cycleDuration)
 			} else {
-				fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous)\n",
-					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction))
+				fmt.Printf("[Cycle %d/%d | grid=%d] MSE: %.6f  (%s %.2f%% from previous) [duration: %s]\n",
+					cycle, cfg.Training.MaxCycles, currentGridSize, trainMSE, arrow, math.Abs(reduction), cycleDuration)
 			}
 		}
 
@@ -695,29 +713,36 @@ func main() {
 		finalTest = testMSEHistory[actualCycles]
 	}
 
+	overallDuration := time.Since(trainingStart)
+	var finalMem runtime.MemStats
+	runtime.ReadMemStats(&finalMem)
+	if finalMem.Alloc > peakHeapAlloc {
+		peakHeapAlloc = finalMem.Alloc
+	}
+
 	fmt.Println("\n--- Final MSE History ---")
 	if testRows != nil {
 		if cfg.Blueprint.Mode == "lut" {
-			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", trainMSEHistory[0], testMSEHistory[0], edgeStates[0].LutBins)
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (bins=%d, duration: %s)\n", trainMSEHistory[0], testMSEHistory[0], edgeStates[0].LutBins, cycleDurationHistory[0])
 			for cycle := 1; cycle <= actualCycles; cycle++ {
 				if trainMSEHistory[cycle-1] == 0 {
-					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], edgeStates[0].LutBins)
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (bins=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], edgeStates[0].LutBins, cycleDurationHistory[cycle])
 					continue
 				}
 				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, bins=%d)\n",
-					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, edgeStates[0].LutBins)
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, bins=%d, duration: %s)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, edgeStates[0].LutBins, cycleDurationHistory[cycle])
 			}
 		} else {
-			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0])
+			fmt.Printf("Cycle 0 (initial):   Train MSE: %.6f  Test MSE: %.6f  (grid=%d, duration: %s)\n", trainMSEHistory[0], testMSEHistory[0], gridSizeHistory[0], cycleDurationHistory[0])
 			for cycle := 1; cycle <= actualCycles; cycle++ {
 				if trainMSEHistory[cycle-1] == 0 {
-					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle])
+					fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (grid=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], testMSEHistory[cycle], gridSizeHistory[cycle], cycleDurationHistory[cycle])
 					continue
 				}
 				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d)\n",
-					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+				fmt.Printf("Cycle %d:             Train MSE: %.6f  Test MSE: %.6f  (%.2f%% train improvement, grid=%d, duration: %s)\n",
+					cycle, trainMSEHistory[cycle], testMSEHistory[cycle], reduction, gridSizeHistory[cycle], cycleDurationHistory[cycle])
 			}
 		}
 
@@ -737,24 +762,24 @@ func main() {
 		fmt.Printf("Generalisation gap: %.2f%%   (test MSE - train MSE) / train MSE * 100\n", gap)
 	} else {
 		if cfg.Blueprint.Mode == "lut" {
-			fmt.Printf("Cycle 0 (initial):   %.6f  (bins=%d)\n", trainMSEHistory[0], edgeStates[0].LutBins)
+			fmt.Printf("Cycle 0 (initial):   %.6f  (bins=%d, duration: %s)\n", trainMSEHistory[0], edgeStates[0].LutBins, cycleDurationHistory[0])
 			for cycle := 1; cycle <= actualCycles; cycle++ {
 				if trainMSEHistory[cycle-1] == 0 {
-					fmt.Printf("Cycle %d:             %.6f  (bins=%d)\n", cycle, trainMSEHistory[cycle], edgeStates[0].LutBins)
+					fmt.Printf("Cycle %d:             %.6f  (bins=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], edgeStates[0].LutBins, cycleDurationHistory[cycle])
 					continue
 				}
 				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, bins=%d)\n", cycle, trainMSEHistory[cycle], reduction, edgeStates[0].LutBins)
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, bins=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], reduction, edgeStates[0].LutBins, cycleDurationHistory[cycle])
 			}
 		} else {
-			fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d)\n", trainMSEHistory[0], gridSizeHistory[0])
+			fmt.Printf("Cycle 0 (initial):   %.6f  (grid=%d, duration: %s)\n", trainMSEHistory[0], gridSizeHistory[0], cycleDurationHistory[0])
 			for cycle := 1; cycle <= actualCycles; cycle++ {
 				if trainMSEHistory[cycle-1] == 0 {
-					fmt.Printf("Cycle %d:             %.6f  (grid=%d)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle])
+					fmt.Printf("Cycle %d:             %.6f  (grid=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], gridSizeHistory[cycle], cycleDurationHistory[cycle])
 					continue
 				}
 				reduction := (trainMSEHistory[cycle-1] - trainMSEHistory[cycle]) / trainMSEHistory[cycle-1] * 100
-				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle])
+				fmt.Printf("Cycle %d:             %.6f  (%.2f%% improvement, grid=%d, duration: %s)\n", cycle, trainMSEHistory[cycle], reduction, gridSizeHistory[cycle], cycleDurationHistory[cycle])
 			}
 		}
 
@@ -765,6 +790,14 @@ func main() {
 			fmt.Printf("Final gridSize: %d\n", finalGrid)
 		}
 	}
+
+	fmt.Println("\n[Training Resource Usage]")
+	fmt.Printf("  Logical CPUs: %d\n", logicalCPUs)
+	fmt.Printf("  Peak Goroutines: %d\n", peakGoroutines)
+	fmt.Printf("  Peak Heap Alloc: %s\n", formatBytes(peakHeapAlloc))
+	fmt.Printf("  Total Alloc: %s\n", formatBytes(finalMem.TotalAlloc))
+	fmt.Printf("  System Memory: %s\n", formatBytes(finalMem.Sys))
+	fmt.Printf("  Total Duration: %s\n", overallDuration)
 
 	// Pass weight read channels to writeResultsOutputs.
 	// Fresh weights will be read from P_W goroutines at export time,
@@ -785,6 +818,13 @@ func main() {
 		testMSEHistory,
 		gridSizeHistory,
 		gridEventHistory,
+		cycleDurationHistory,
+		overallDuration.String(),
+		peakGoroutines,
+		formatBytes(peakHeapAlloc),
+		formatBytes(finalMem.TotalAlloc),
+		formatBytes(finalMem.Sys),
+		logicalCPUs,
 		testRows != nil,
 		currentLearningRate,
 		pwReads,
@@ -807,9 +847,9 @@ func main() {
 
 func runTrainingCycle(
 	cycle, numCycles int,
-	batchSize int, // Educational Comment: The size of each micro-batch loaded from CSV. Passed from yaml config.
+	batchSize int,
 	batchFlushInterval time.Duration,
-	targetColIndex int, // Index of the column containing the target (Y) value. If -1, defaults to the last column.
+	targetColIndex int,
 	layers []int,
 	edges []ResolvedEdgeConfig,
 	dataFilename string,
@@ -817,6 +857,8 @@ func runTrainingCycle(
 	pwReads map[string]chan WeightReadRequest,
 	pwUpdates map[string]chan WeightUpdateRequest,
 	mode string,
+	peakGoroutines *int,
+	peakHeapAlloc *uint64,
 ) error {
 	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
 
@@ -1112,6 +1154,7 @@ func runTrainingCycle(
 			}
 		}
 	}
+	updatePeakResources(peakGoroutines, peakHeapAlloc)
 	wg.Wait()
 
 	if t1Err := <-t1ErrCh; t1Err != nil {
@@ -1372,6 +1415,12 @@ type trainingConfigExport struct {
 	GridCooldown    int     `json:"grid_cooldown_cycles"`
 	TotalCycles     int     `json:"total_cycles"`
 	Converged       bool    `json:"converged"`
+	TotalDuration   string  `json:"total_duration"`
+	PeakGoroutines  int     `json:"peak_goroutines"`
+	PeakHeapAlloc   string  `json:"peak_heap_alloc"`
+	TotalAlloc      string  `json:"total_alloc"`
+	SystemMemory    string  `json:"system_memory"`
+	LogicalCPUs     int     `json:"logical_cpus"`
 }
 
 // writeResultsOutputs handles saving all training results, history, configuration metadata, and learned weights.
@@ -1391,6 +1440,13 @@ func writeResultsOutputs(
 	testMSEHistory []float64,
 	gridSizeHistory []int,
 	gridEventHistory []string,
+	cycleDurationHistory []time.Duration,
+	overallDuration string,
+	peakGoroutines int,
+	peakHeapAlloc string,
+	totalAlloc string,
+	systemMemory string,
+	logicalCPUs int,
 	hasTest bool,
 	learningRate float64,
 	pwReads map[string]chan WeightReadRequest,
@@ -1418,7 +1474,7 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
-		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, actualCycles, hasTest); err != nil {
+		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, cycleDurationHistory, actualCycles, hasTest); err != nil {
 			fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
 		}
 	}
@@ -1482,6 +1538,12 @@ func writeResultsOutputs(
 		GridCooldown:    cfg.Splines.GridCooldown,
 		TotalCycles:     actualCycles,
 		Converged:       converged,
+		TotalDuration:   overallDuration,
+		PeakGoroutines:  peakGoroutines,
+		PeakHeapAlloc:   peakHeapAlloc,
+		TotalAlloc:      totalAlloc,
+		SystemMemory:    systemMemory,
+		LogicalCPUs:     logicalCPUs,
 	}
 	config.Blueprint.Name = cfg.Blueprint.Name
 	config.Blueprint.Description = cfg.Blueprint.Description
@@ -1492,7 +1554,7 @@ func writeResultsOutputs(
 }
 
 // writeMSEHistoryCSV saves the training progress over all training cycles.
-func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, actualCycles int, hasTest bool) error {
+func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, cycleDurationHistory []time.Duration, actualCycles int, hasTest bool) error {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -1500,7 +1562,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
-	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event"}); err != nil {
+	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event", "duration"}); err != nil {
 		return err
 	}
 
@@ -1515,6 +1577,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 			testMSE,
 			strconv.Itoa(gridSizeHistory[cycle]),
 			gridEventHistory[cycle],
+			cycleDurationHistory[cycle].String(),
 		}
 		if err := writer.Write(row); err != nil {
 			return err
@@ -1523,6 +1586,30 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 
 	writer.Flush()
 	return writer.Error()
+}
+
+func formatBytes(b uint64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func updatePeakResources(peakGoroutines *int, peakHeapAlloc *uint64) {
+	if g := runtime.NumGoroutine(); g > *peakGoroutines {
+		*peakGoroutines = g
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	if m.Alloc > *peakHeapAlloc {
+		*peakHeapAlloc = m.Alloc
+	}
 }
 
 // writeFinalWeightsJSON writes final spline weights to JSON.
