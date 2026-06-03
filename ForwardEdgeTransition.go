@@ -42,11 +42,8 @@ func NewForwardEdgeTransition(fromIndex, toIndex int, label string) *ForwardEdge
 // consume request and wait for the reply without any polling loop.
 func (t *ForwardEdgeTransition) Run(
 	srcStream <-chan Token[ForwardPayload],
-	srcRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
-	dstIngress chan<- Envelope,
 	dstPlace *Place[ForwardPayload],
-	vaultIngress chan<- Envelope,
 	vaultBroadcast *BroadcastPlace[ForwardPayload],
 	totalExpected int,
 	wg *sync.WaitGroup,

@@ -30,13 +30,10 @@ func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, la
 func (b *LutBackpropEdgeTransition) Run(
 	pLossStream <-chan Token[ErrorPayload], // SESSION E: new path
 	pGradStream <-chan Token[GradientPayload],
-	pGradRequests chan<- GradientRequest,
 	basisStream <-chan Token[ForwardPayload],
-	basisRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
 	pwUpdates chan<- WeightUpdateRequest,
 	gradPlace *Place[GradientPayload],
-	gradIngress chan<- GradientToken,
 	totalExpected int,
 	wg *sync.WaitGroup,
 ) {

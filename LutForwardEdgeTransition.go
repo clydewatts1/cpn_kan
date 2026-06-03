@@ -18,11 +18,8 @@ func NewLutForwardEdgeTransition(fromIndex, toIndex int, label string) *LutForwa
 
 func (t *LutForwardEdgeTransition) Run(
 	srcStream <-chan Token[ForwardPayload],
-	srcRequests chan<- TokenRequest,
 	pwReads chan<- WeightReadRequest,
-	dstIngress chan<- Envelope,
 	dstPlace *Place[ForwardPayload],
-	vaultIngress chan<- Envelope,
 	vaultBroadcast *BroadcastPlace[ForwardPayload],
 	totalExpected int,
 	wg *sync.WaitGroup,

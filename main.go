@@ -869,64 +869,45 @@ func runTrainingCycle(
 
 	// Allocate hidden layer places slices:
 	// We need L-1 intermediate layer channels (index 0 to L-2).
-	pHIngress := make([][]chan Envelope, len(layers)-2)
-	pHRequests := make([][]chan TokenRequest, len(layers)-2)
-	// PHASE C.3: DELETE — pHIngress and pHRequests are no longer used
-	// (replaced by p_h_in places and p_h BroadcastPlaces below).
-	// Slices retained until Session C.3 cleanup.
 	pHIn := make([][]*Place[ForwardPayload], len(layers)-2)
 	pH := make([][]*BroadcastPlace[ForwardPayload], len(layers)-2)
-	pHVaultIngress := make([][]chan Envelope, len(layers)-2)
-	pHVaultRequests := make([][]chan TokenRequest, len(layers)-2)
-	// PHASE C.3: DELETE — pHVaultIngress and pHVaultRequests are no longer
-	// used (replaced by phVault BroadcastPlace below). Slices retained
-	// until P_H is also migrated and TokenRequest cleanup happens.
 	phVault := make([][]*BroadcastPlace[ForwardPayload], len(layers)-2)
-	pGradIngress := make([]chan GradientToken, len(layers)-2)
-	pGradRequests := make([]chan GradientRequest, len(layers)-2)
-	// PHASE E: DELETE — pGradIngress and pGradRequests replaced by p_grad_in/p_grad below.
-	pGradIn := make([]*Place[GradientPayload], len(layers)-2)
-	pGrad := make([]*BroadcastPlace[GradientPayload], len(layers)-2)
+	pGradIn := make([][]*Place[GradientPayload], len(layers)-2)
+	pGrad := make([][]*BroadcastPlace[GradientPayload], len(layers)-2)
 
 	var wg sync.WaitGroup
 
 	for l := 1; l < len(layers)-1; l++ {
 		dim := layers[l]
-		pHIngress[l-1] = make([]chan Envelope, dim)
-		pHRequests[l-1] = make([]chan TokenRequest, dim)
 		pHIn[l-1] = make([]*Place[ForwardPayload], dim)
 		pH[l-1] = make([]*BroadcastPlace[ForwardPayload], dim)
-		pHVaultIngress[l-1] = make([]chan Envelope, dim)
-		pHVaultRequests[l-1] = make([]chan TokenRequest, dim)
 		phVault[l-1] = make([]*BroadcastPlace[ForwardPayload], dim)
-		pGradIngress[l-1] = make(chan GradientToken, 20)
-		pGradRequests[l-1] = make(chan GradientRequest, 20)
+		pGradIn[l-1] = make([]*Place[GradientPayload], dim)
+		pGrad[l-1] = make([]*BroadcastPlace[GradientPayload], dim)
 		numGradConsumers := layers[l-1] // one layer-1 backprop edge per input feature
-		pGradIn[l-1] = NewPlace[GradientPayload](
-			fmt.Sprintf("p_grad_in[%d]", l-1),
-			20,
-		)
-		pGrad[l-1] = NewBroadcastPlace[GradientPayload](
-			fmt.Sprintf("p_grad[%d]", l-1),
-			20,
-			numGradConsumers,
-		)
-		go pGrad[l-1].Run(context.Background())
-
-		wg.Add(1)
-		go RunGradFanInAggregator(
-			context.Background(),
-			pGradIn[l-1],
-			pGrad[l-1],
-			layers[l+1], // numInputs: one layer-2 backprop edge per output node
-			l-1,         // hiddenIndex: layer slot
-			totalRows,
-			&wg,
-		)
 
 		for node := 0; node < dim; node++ {
-			pHIngress[l-1][node] = make(chan Envelope, 20)
-			pHRequests[l-1][node] = make(chan TokenRequest, 20)
+			pGradIn[l-1][node] = NewPlace[GradientPayload](
+				fmt.Sprintf("p_grad_in[%d][%d]", l-1, node),
+				20,
+			)
+			pGrad[l-1][node] = NewBroadcastPlace[GradientPayload](
+				fmt.Sprintf("p_grad[%d][%d]", l-1, node),
+				20,
+				numGradConsumers,
+			)
+			go pGrad[l-1][node].Run(context.Background())
+
+			wg.Add(1)
+			go RunGradFanInAggregator(
+				context.Background(),
+				pGradIn[l-1][node],
+				pGrad[l-1][node],
+				layers[l+1], // numInputs: one layer-2 backprop edge per output node
+				node,        // hiddenIndex: node slot
+				totalRows,
+				&wg,
+			)
 			pHIn[l-1][node] = NewPlace[ForwardPayload](
 				fmt.Sprintf("p_h_in[%d][%d]", l-1, node),
 				20,
@@ -950,8 +931,6 @@ func runTrainingCycle(
 				SumStrategy[float64]{},
 				&wg,
 			)
-			pHVaultIngress[l-1][node] = make(chan Envelope, 20)
-			pHVaultRequests[l-1][node] = make(chan TokenRequest, 20)
 			// numConsumers for the vault equals the fan-out to the next layer.
 			numVaultConsumers := layers[l+1]
 			phVault[l-1][node] = NewBroadcastPlace[ForwardPayload](
@@ -965,16 +944,14 @@ func runTrainingCycle(
 			// SESSION C.2c: P_H_HiddenPlace actor is no longer launched.
 			// Forward edges now write into p_h_in[l-1][node]; FanInAggregator
 			// sums contributions and emits into p_h[l-1][node] BroadcastPlace.
-			// go P_H_HiddenPlace(node, pHIngress[l-1][node], pHRequests[l-1][node], layers[l-1], layers[l+1])
+
 			// SESSION C.2a: P_H_VaultPlace actor is no longer launched.
 			// Backprop edges now read basis vectors from phVault[l-1][node]
 			// via BroadcastPlace subscribers.
-			// go P_H_VaultPlace(node, pHVaultIngress[l-1][node], pHVaultRequests[l-1][node], layers[l+1])
 		}
 
 		// SESSION D: P_Grad_GradientPlace actor is no longer launched.
 		// Layer-1 backprop edges now read gradients from pGrad[l-1] BroadcastPlace subscribers.
-		// go P_Grad_GradientPlace(pGradIngress[l-1], pGradRequests[l-1], layers[l+1], layers[l-1])
 	}
 
 	p4Ingress := NewPlace[ForwardPayload]("p4_in", 20)
@@ -1014,7 +991,6 @@ func runTrainingCycle(
 			for j := 0; j < outDim; j++ {
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 
-				var srcReq chan<- TokenRequest
 				var srcStream <-chan Token[ForwardPayload]
 				if l == 0 {
 					srcStream = s3Fanouts[i].Subscriber(j)
@@ -1023,14 +999,6 @@ func runTrainingCycle(
 					phSubCounters[l-1][i]++
 				}
 
-				var dstIng chan<- Envelope
-				if l < len(layers)-2 {
-					dstIng = nil // Placeholder for deprecated logic
-				} else {
-					dstIng = nil // p4 is now a Place!
-				}
-
-				var vaultIng chan<- Envelope
 				var vaultBcast *BroadcastPlace[ForwardPayload]
 				if l > 0 && j == 0 {
 					vaultBcast = phVault[l-1][i]
@@ -1046,7 +1014,7 @@ func runTrainingCycle(
 				wg.Add(1)
 				if mode == "lut" {
 					tFwd := NewLutForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)
+					go tFwd.Run(srcStream, pwReads[edgeID], dstPlc, vaultBcast, totalRows, &wg)
 				} else if mode == "lut_v2" {
 					// SESSION G: EdgeTransitionWorker with LutEdgeBehaviour
 					worker := NewEdgeTransitionWorker(i, j, "T4_"+edgeID, NewLutEdgeBehaviour())
@@ -1059,7 +1027,7 @@ func runTrainingCycle(
 					go worker.Run(ctx, srcStream, pwReads[edgeID], dstPlc, vaultBcast, &wg)
 				} else {
 					tFwd := NewForwardEdgeTransition(i, j, "T4_"+edgeID)
-					go tFwd.Run(srcStream, srcReq, pwReads[edgeID], dstIng, dstPlc, vaultIng, vaultBcast, totalRows, &wg)
+					go tFwd.Run(srcStream, pwReads[edgeID], dstPlc, vaultBcast, totalRows, &wg)
 				}
 			}
 		}
@@ -1082,7 +1050,10 @@ func runTrainingCycle(
 	for ll := range phVaultSubCounters {
 		phVaultSubCounters[ll] = make([]int, layers[ll+1])
 	}
-	gradSubCounters := make([]int, len(layers)-2)
+	gradSubCounters := make([][]int, len(layers)-2)
+	for ll := range gradSubCounters {
+		gradSubCounters[ll] = make([]int, layers[ll+1])
+	}
 	for l := len(layers) - 2; l >= 0; l-- {
 		inDim := layers[l]
 		outDim := layers[l+1]
@@ -1098,12 +1069,6 @@ func runTrainingCycle(
 					lossSubCounter++
 				}
 
-				var pGradReq chan<- GradientRequest
-				if l < len(layers)-2 {
-					pGradReq = pGradRequests[l]
-				}
-
-				var basisReq chan<- TokenRequest
 				var basisStream <-chan Token[ForwardPayload]
 				var inputIndex int
 				if l == 0 {
@@ -1118,28 +1083,19 @@ func runTrainingCycle(
 					inputIndex = 0
 				}
 
-				var gradIng chan<- GradientToken
-				if l > 0 {
-					gradIng = pGradIngress[l-1]
-				}
-
-				// Educational Comment for Beginner Go Programmers:
-				// The backprop transition needs both the source node index 'i' and destination node index 'j'.
-				// - 'j' identifies which downstream node's gradient to request (from pGradRequests).
-				// - 'i' identifies which upstream node's gradient to emit (into gradIngress).
-				// We pass both directly so the transition can route gradients correctly on arbitrary topologies.
 				var pGradStream <-chan Token[GradientPayload]
-				if pGradReq != nil { // pGradReq is non-nil when l == 0 (layer-1 backprop)
+				if l == 0 { // layer-1 backprop
 					// SESSION D: route gradient read to new BroadcastPlace subscriber.
 					// PHASE E: DELETE pGradRequests wiring after P_Loss migration.
-					hiddenSlot := 0 // for [2,N,1] there is one hidden layer slot
-					pGradStream = pGrad[hiddenSlot].Subscriber(gradSubCounters[hiddenSlot])
-					gradSubCounters[hiddenSlot]++
+					// 'j' is the downstream hidden node whose gradient we need to read
+					pGradStream = pGrad[l][j].Subscriber(gradSubCounters[l][j])
+					gradSubCounters[l][j]++
 				}
 
 				var gradPlc *Place[GradientPayload]
-				if gradIng != nil { // gradIng is non-nil for layer-2 edges that emit upstream gradients
-					gradPlc = pGradIn[0] // for [2,N,1] topology there is one hidden layer slot
+				if l > 0 { // layer-2 edges that emit upstream gradients
+					// 'i' is the upstream hidden node whose gradient we are emitting
+					gradPlc = pGradIn[l-1][i]
 				}
 
 				wg.Add(1)
@@ -1148,13 +1104,10 @@ func runTrainingCycle(
 					go tBack.Run(
 						pLossStream, // NEW — first argument
 						pGradStream,
-						pGradReq,
 						basisStream,
-						basisReq,
 						pwReads[edgeID],
 						pwUpdates[edgeID],
 						gradPlc,
-						gradIng,
 						totalRows,
 						&wg,
 					)
@@ -1163,13 +1116,10 @@ func runTrainingCycle(
 					go tBack.Run(
 						pLossStream, // NEW — first argument
 						pGradStream,
-						pGradReq,
 						basisStream,
-						basisReq,
 						pwReads[edgeID],
 						pwUpdates[edgeID],
 						gradPlc,
-						gradIng,
 						totalRows,
 						&wg,
 					)
@@ -1183,34 +1133,13 @@ func runTrainingCycle(
 		return fmt.Errorf("T1 CSV ingestion failed: %w", t1Err)
 	}
 
-	// Close all requests channels
-	for l := 0; l < len(layers)-2; l++ {
-		for _, ch := range pHRequests[l] {
-			close(ch)
-		}
-		for _, ch := range pHVaultRequests[l] {
-			close(ch)
-		}
-		close(pGradRequests[l])
-	}
-	close(p4Requests)
-
 	// Close all typed fan-out inputs.
 	for _, bp := range s3Fanouts {
 		bp.Close()
 	}
 	s10Fanout.Close()
 
-	// Close all ingress channels
-	for l := 0; l < len(layers)-2; l++ {
-		for _, ch := range pHIngress[l] {
-			close(ch)
-		}
-		for _, ch := range pHVaultIngress[l] {
-			close(ch)
-		}
-		close(pGradIngress[l])
-	}
+	close(p4Requests)
 	close(p4Ingress.Queue)
 
 	time.Sleep(50 * time.Millisecond)
