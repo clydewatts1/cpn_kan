@@ -80,3 +80,15 @@ Concrete strategies that become available with this future work:
   - SumWithLeakyReLU
 
 Out of scope until then. No action required for Session C.
+
+## 2026-06-03 — Refactor Complete: Full Batch Push-Through Architecture
+
+All planned refactor sessions (C.2a through Session 15) are complete.
+The codebase now uses a uniform concurrency model throughout:
+- All places are Place[T] or BroadcastPlace[T]
+- All transitions are stateless goroutines
+- No peek/consume protocol, no shared mutable state
+- Bit-reproducible training (loss_std = 0.000 across repeated runs)
+- EdgeBehaviour interface in place for CrystalKAN extensions
+
+Final baseline: pred_tol=4.716e-05, loss_tol=1.000e-09 (see baseline/TOLERANCE.txt)

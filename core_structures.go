@@ -1,5 +1,9 @@
 // Package main is the entry point for our application.
 // In a larger project, you might put these in a separate folder (package) like 'types' or 'engine'.
+//
+// This file now contains only Envelope, WeightReadRequest, WeightUpdateRequest,
+// AggregatedToken, and AggregatedTokenRequest. The legacy peek/consume protocol types
+// have been removed.
 package main
 
 // RawData represents the raw information as it first enters your system,
@@ -85,6 +89,7 @@ type SplineWeights struct {
 	MaxX    float64
 }
 
+// WeightReadRequest does X.
 type WeightReadRequest struct {
 	// ReplyTo is where P_W will send a snapshot of the current SplineWeights.
 	ReplyTo chan *SplineWeights

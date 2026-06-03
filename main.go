@@ -471,7 +471,7 @@ func main() {
 				extendChans = append(extendChans, extends)
 				reduceChans = append(reduceChans, reduces)
 
-				go P_W_SplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, extends, reduces)
+				go PWSplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, extends, reduces)
 				edgeIdx++
 			}
 		}
@@ -663,7 +663,6 @@ func main() {
 					gridEventHistory[cycle] = "extend"
 					lastGridEventCycle = cycle
 					// Reset convergence tracking: measure improvement from this new baseline
-					prevMSE = trainMSE
 
 					// Reset the rolling gap history because we have extended the grid resolution.
 					// A fresh grid setup acts as a new training baseline, so we discard previous history.
@@ -829,12 +828,11 @@ func runTrainingCycle(
 
 	// p1Place is the generic buffered channel between T1 (CSV reader) and T2 (stamper).
 	p1Place := NewP1RawDataPlace(10)
-	t2Chan := make(chan Token[ForwardPayload], 10)
 
 	t1Chan := make(chan Token[ForwardPayload], 10)
 	t1ErrCh := make(chan error, 1) // buffered: T1 sends once, we read once
 	go func() {
-		err := T1_LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, batchFlushInterval, t1Chan)
+		err := T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, batchFlushInterval, t1Chan)
 		// Close the channel so the bridge loop terminates.
 		close(t1Chan)
 		t1ErrCh <- err // send nil on success, or the error on failure
@@ -845,16 +843,8 @@ func runTrainingCycle(
 		for tok := range t1Chan {
 			p1Place.Queue <- tok
 		}
-		// Close the destination queue so T2's range loop terminates after the last batch is drained.
+		// Close the destination queue so T3's range loop terminates after the last batch is drained.
 		close(p1Place.Queue)
-	}()
-
-	s2Place := NewPlace[ForwardPayload]("P2", 10)
-	go func() {
-		for tok := range t2Chan {
-			_ = s2Place.Put(context.Background(), tok)
-		}
-		s2Place.Close()
 	}()
 
 	s3Fanouts := make([]*BroadcastPlace[ForwardPayload], layers[0])
@@ -956,7 +946,7 @@ func runTrainingCycle(
 
 	p4Ingress := NewPlace[ForwardPayload]("p4_in", 20)
 	p4Requests := make(chan AggregatedTokenRequest, 20)
-	go P4_AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
+	go P4AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
 
 	// SESSION E: Replace P_Loss actor with BroadcastPlace[ErrorPayload].
 	// numLossConsumers = number of layer-2 backprop edges (one per output node × hidden nodes).
@@ -971,10 +961,7 @@ func runTrainingCycle(
 
 	// Dynamic WaitGroup Adding & Spawn Forward transitions:
 	wg.Add(1)
-	go T2_StamperTransition(p1Place, t2Chan, &wg)
-
-	wg.Add(1)
-	go T3_SplitterTransition(s2Place, s3Fanouts, s10Fanout, totalRows, &wg)
+	go T3SplitterTransition(p1Place, s3Fanouts, s10Fanout, totalRows, &wg)
 
 	// Track subscriber index per p_h -- each forward edge for layer l > 0
 	// gets a distinct subscriber slot on p_h at layer l-1.
@@ -1034,7 +1021,7 @@ func runTrainingCycle(
 	}
 
 	wg.Add(1)
-	go T5_SumTransition(
+	go T5SumTransition(
 		p4Requests,
 		pLoss, // SESSION E: new BroadcastPlace path
 		totalRows,
@@ -1077,7 +1064,6 @@ func runTrainingCycle(
 					inputIndex = i
 				} else {
 					// SESSION C.2a: read basis from phVault BroadcastPlace subscriber.
-					// PHASE C.3: DELETE the pHVaultRequests fallback branch.
 					basisStream = phVault[l-1][i].Subscriber(phVaultSubCounters[l-1][i])
 					phVaultSubCounters[l-1][i]++
 					inputIndex = 0
@@ -1086,7 +1072,6 @@ func runTrainingCycle(
 				var pGradStream <-chan Token[GradientPayload]
 				if l == 0 { // layer-1 backprop
 					// SESSION D: route gradient read to new BroadcastPlace subscriber.
-					// PHASE E: DELETE pGradRequests wiring after P_Loss migration.
 					// 'j' is the downstream hidden node whose gradient we need to read
 					pGradStream = pGrad[l][j].Subscriber(gradSubCounters[l][j])
 					gradSubCounters[l][j]++
@@ -1243,7 +1228,7 @@ func writeFinalLutWeightsJSON(path string, layers []int, luts map[string]*LutWei
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
@@ -1261,7 +1246,7 @@ func writeLutPredictionsCSV(
 	if err != nil {
 		return fmt.Errorf("failed to create predictions file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
 	header := make([]string, 0, layers[0]+2)
@@ -1512,7 +1497,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
 	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event"}); err != nil {
@@ -1586,7 +1571,7 @@ func writeFinalWeightsJSON(
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
@@ -1604,7 +1589,7 @@ func writePredictionsCSV(
 	if err != nil {
 		return fmt.Errorf("failed to create predictions file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
 	header := make([]string, 0, layers[0]+2)
@@ -1642,7 +1627,7 @@ func writeTrainingConfigJSON(path string, config trainingConfigExport) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
@@ -1781,7 +1766,7 @@ func loadCSVRows(filename string) ([]csvRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open %s: %w", filename, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	reader := csv.NewReader(file)
 	var rows []csvRow
@@ -1863,7 +1848,7 @@ func countCSVRows(filename string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to open dataset %s: %w", filename, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	reader := csv.NewReader(file)
 	count := 0

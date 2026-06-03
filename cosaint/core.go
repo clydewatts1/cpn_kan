@@ -1,3 +1,4 @@
+// Package main provides the foundational CPN primitives.
 package main
 
 // core.go — The Universal Plumbing of the Cosaint AI Engine
@@ -24,6 +25,8 @@ import "fmt"
 //
 // CPN Analogy: This is equivalent to a colored token on a Petri Net arc.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Envelope wraps ANY payload T with the metadata the network needs for routing and priority decisions.
 type Envelope[T any] struct {
 	// ID is a unique string identifier for this token, used for tracing and
 	// debugging. In production it would be a UUID or a structured trace key.
@@ -53,6 +56,8 @@ type Envelope[T any] struct {
 //
 // CPN Analogy: The Place's Queue is its "marking" — the set of tokens it holds.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Place is a decoupled buffer and state manager that holds tokens in a channel.
 type Place[T any] struct {
 	// Name is a human-readable label used in logging and diagnostics.
 	Name string
@@ -116,6 +121,8 @@ func (p *Place[T]) Take() Envelope[T] {
 // B-spline evaluation, or a pure logic rule) without the Transition knowing
 // anything about the math itself.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Transition is a stateless actor that transforms tokens from input Places and puts them into output Places.
 type Transition[T any] struct {
 	// Name is used for logging to identify which actor produced which output.
 	Name string

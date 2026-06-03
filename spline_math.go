@@ -95,15 +95,15 @@ func NewSplineWeightsWithStrategy(gridSize, order int, minX, maxX float64, strat
 	// the identity weights computed by NewSplineWeights).
 	case "greville_x2":
 		for i := range sw.Weights {
-			tau_i := sw.Weights[i]
-			sw.Weights[i] = tau_i * tau_i
+			tauI := sw.Weights[i]
+			sw.Weights[i] = tauI * tauI
 		}
 
 	// "greville_sin": approximate phi(x) = sin(x)
 	case "greville_sin":
 		for i := range sw.Weights {
-			tau_i := sw.Weights[i]
-			sw.Weights[i] = math.Sin(tau_i)
+			tauI := sw.Weights[i]
+			sw.Weights[i] = math.Sin(tauI)
 		}
 
 	// "greville_log": approximate phi(x) = log(x)
@@ -111,11 +111,11 @@ func NewSplineWeightsWithStrategy(gridSize, order int, minX, maxX float64, strat
 	// or math.Inf on domains that cross or touch zero.
 	case "greville_log":
 		for i := range sw.Weights {
-			tau_i := sw.Weights[i]
-			if tau_i < 1e-8 {
-				tau_i = 1e-8
+			tauI := sw.Weights[i]
+			if tauI < 1e-8 {
+				tauI = 1e-8
 			}
-			sw.Weights[i] = math.Log(tau_i)
+			sw.Weights[i] = math.Log(tauI)
 		}
 
 	// "identity" (default): keep the Greville weights produced by NewSplineWeights.

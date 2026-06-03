@@ -27,13 +27,14 @@ type AggregatedToken struct {
 	Y        []float64
 }
 
+// AggregatedTokenRequest does X.
 type AggregatedTokenRequest struct {
 	TraceID  uint64
 	PeekOnly bool
 	ReplyTo  chan *AggregatedToken
 }
 
-// P4_AggregationPlace is the fan-in synchronisation Place.
+// P4AggregationPlace is the fan-in synchronisation Place.
 // It collects activated feature tokens from T4_1 and T4_2.
 // Only when BOTH features for a given TraceID have arrived does P4 mark
 // that token as "ready" and make it available to T5.
@@ -41,7 +42,7 @@ type AggregatedTokenRequest struct {
 // ingress         : channel receiving Envelopes from T4_1 and T4_2
 // requests        : channel receiving queries from T5
 // numFeatures     : how many features to wait for before a token is "ready" (2 in our case)
-func P4_AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan AggregatedTokenRequest, numFeatures int) {
+func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan AggregatedTokenRequest, numFeatures int) {
 	// pending holds partial tokens — arrived from one T4 but still waiting for the other.
 	// Key = TraceID (first TraceID in the batch)
 	pending := make(map[uint64]*activatedPair)

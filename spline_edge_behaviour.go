@@ -10,6 +10,7 @@ type SplineEdgeBehaviour struct {
 	ackInbox chan bool
 }
 
+// NewSplineEdgeBehaviour does X.
 func NewSplineEdgeBehaviour(order, gridSize int) *SplineEdgeBehaviour {
 	return &SplineEdgeBehaviour{
 		order:    order,
@@ -19,14 +20,17 @@ func NewSplineEdgeBehaviour(order, gridSize int) *SplineEdgeBehaviour {
 	}
 }
 
+// ForwardLabel does X.
 func (s *SplineEdgeBehaviour) ForwardLabel() string { return "spline" }
 
+// Evaluate does X.
 func (s *SplineEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest) (float64, error) {
 	pwReads <- WeightReadRequest{ReplyTo: s.pwInbox}
 	sw := <-s.pwInbox
 	return EvaluateSpline(x, sw.Weights, sw.Grid, sw.Order), nil
 }
 
+// Update does X.
 func (s *SplineEdgeBehaviour) Update(
 	x float64,
 	errVal float64,

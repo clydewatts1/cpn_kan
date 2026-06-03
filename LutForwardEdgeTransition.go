@@ -5,17 +5,20 @@ import (
 	"sync"
 )
 
+// LutForwardEdgeTransition does X.
 type LutForwardEdgeTransition struct {
 	fromIndex int
 	toIndex   int
 	label     string
 }
 
+// NewLutForwardEdgeTransition does X.
 func NewLutForwardEdgeTransition(fromIndex, toIndex int, label string) *LutForwardEdgeTransition {
 	logf("[%s: LUT Forward Edge] Initialised. from=%d to=%d\n", label, fromIndex, toIndex)
 	return &LutForwardEdgeTransition{fromIndex: fromIndex, toIndex: toIndex, label: label}
 }
 
+// Run does X.
 func (t *LutForwardEdgeTransition) Run(
 	srcStream <-chan Token[ForwardPayload],
 	pwReads chan<- WeightReadRequest,

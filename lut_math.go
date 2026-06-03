@@ -110,16 +110,16 @@ func NewLutWeightsWithStrategy(numBins int, minX, maxX float64, scaleShift uint8
 	case "greville_x2":
 		for i := 0; i < numBins; i++ {
 			progress := (float64(i) + 0.5) / float64(numBins)
-			x_i := minX + progress*domainSpan
-			lw.LUT[i] = int32(math.Round(x_i * x_i * multiplier))
+			xI := minX + progress*domainSpan
+			lw.LUT[i] = int32(math.Round(xI * xI * multiplier))
 		}
 
 	// "greville_sin": approximate phi(x) = sin(x)
 	case "greville_sin":
 		for i := 0; i < numBins; i++ {
 			progress := (float64(i) + 0.5) / float64(numBins)
-			x_i := minX + progress*domainSpan
-			lw.LUT[i] = int32(math.Round(math.Sin(x_i) * multiplier))
+			xI := minX + progress*domainSpan
+			lw.LUT[i] = int32(math.Round(math.Sin(xI) * multiplier))
 		}
 
 	// "greville_log": approximate phi(x) = log(x)
@@ -128,11 +128,11 @@ func NewLutWeightsWithStrategy(numBins int, minX, maxX float64, scaleShift uint8
 	case "greville_log":
 		for i := 0; i < numBins; i++ {
 			progress := (float64(i) + 0.5) / float64(numBins)
-			x_i := minX + progress*domainSpan
-			if x_i < 1e-8 {
-				x_i = 1e-8
+			xI := minX + progress*domainSpan
+			if xI < 1e-8 {
+				xI = 1e-8
 			}
-			lw.LUT[i] = int32(math.Round(math.Log(x_i) * multiplier))
+			lw.LUT[i] = int32(math.Round(math.Log(xI) * multiplier))
 		}
 
 	// "identity" (default): keep the linear ramp produced by NewLutWeights.

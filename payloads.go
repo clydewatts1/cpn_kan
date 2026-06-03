@@ -4,7 +4,8 @@ package main
 //
 // Each payload lives entirely inside Token[T].Payload. The Token wrapper
 // carries BatchID and TraceIDs uniformly; payloads carry only the domain data
-// specific to each leg of the network.
+// specific to each leg of the network. This file now contains only typed
+// payload structs for the token protocol, as legacy types like KanBatch have been removed.
 
 // ForwardPayload flows through the forward-pass arcs (T1 -> T2 -> P2 ->
 // T3 -> S3 -> forward edges -> P_H -> P4).

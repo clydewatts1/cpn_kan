@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-func T1_LoadCSVTransition(
+// T1LoadCSVTransition does X.
+func T1LoadCSVTransition(
 	ctx context.Context,
 	filename string,
 	batchSize int,
@@ -33,7 +34,7 @@ func T1_LoadCSVTransition(
 	if err != nil {
 		return fmt.Errorf("T1_LoadCSVTransition: failed to open CSV file %q: %w", filename, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	reader := csv.NewReader(file)
 

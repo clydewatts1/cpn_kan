@@ -543,10 +543,10 @@ func TestGrevilleFnInit(t *testing.T) {
 	swLog := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "greville_log", nil)
 
 	// identity weights are the Greville abscissae (tau)
-	swId := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "identity", nil)
+	swID := NewSplineWeightsWithStrategy(5, 3, 0.0, 1.0, "identity", nil)
 
-	for i := range swId.Weights {
-		tau := swId.Weights[i]
+	for i := range swID.Weights {
+		tau := swID.Weights[i]
 
 		// 1. greville_x2
 		expectedX2 := tau * tau

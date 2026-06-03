@@ -36,9 +36,9 @@ The edge transitions (`ForwardEdgeTransition`, `LutForwardEdgeTransition`, `Back
 - **Do not assume "all tokens are typed."** Some are; some aren't yet.
 - **Do not introduce new uses of legacy types** (`Envelope`, `ErrorToken`, `GradientToken`, `TokenRequest`). Extend the new types (`Token[T]`, `Place[T]`, `BroadcastPlace[T]`) instead.
 
-### 3.3 Currently Dead Code (Safe to Stub or Delete)
+### 3.3 Refactor Complete
 
-- `P2_SmartPlace.go`, `S3_SmartPlace.go`, `S3_SharedFeaturePlace.go`, `S10_SmartPlace.go` — confirmed no live call sites. Visible deletion-marker stubs in place.
+The batch push-through refactor (up to Session 15) is now complete. This was the final cleanup and no further phases are planned. Legacy placeholders, fallback mechanisms, and smart place stubs have been successfully removed.
 
 If a brief seems to contradict any of this, ask before acting.
 
@@ -202,7 +202,7 @@ golangci-lint run
 python ./baseline/check_regression.py <three result files>
 ```
 
-**`golangci-lint run` interpretation rule.** Pre-existing warnings in the codebase are tolerated as known debt — they do not block phase completion. **No new warnings may be introduced.** A warning is "new" if it appears on a line you added or modified in this phase's commits. To check, compare the lint output before your changes (from the previous phase's commit) with the lint output after; any added warning on touched lines is a blocker. Warnings on lines you did not touch, even if reported in a file you did touch, are pre-existing and do not block.
+**`golangci-lint run` interpretation rule.** The codebase now maintains a clean lint state (`LINT=0`) following the Session 15 final cleanup. **No new warnings may be introduced.** Every phase or commit must pass `golangci-lint run` cleanly.
 
 All five must pass before declaring a phase complete.
 

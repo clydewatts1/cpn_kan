@@ -5,14 +5,14 @@ import (
 	"sync"
 )
 
-// T5_SumTransition is the final node of the forward pass and the first node
+// T5SumTransition is the final node of the forward pass and the first node
 // of the backward pass. It:
 //  1. Pulls a completed AggregatedToken from P4 (both phi values present)
 //  2. Sums phi(X[0]) + phi(X[1]) to produce the scalar prediction
 //  3. Computes the error = TrueY - Prediction
 //  4. Pushes an ErrorToken to P_Loss for T6 to consume  ← Phase 2 addition
 //  5. Logs the result for inspection
-func T5_SumTransition(
+func T5SumTransition(
 	p4Requests chan<- AggregatedTokenRequest,
 	pLoss *BroadcastPlace[ErrorPayload], // SESSION E: new path
 	totalExpected int,

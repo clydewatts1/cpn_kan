@@ -10,6 +10,7 @@ type LinearEdgeBehaviour struct {
 	ackInbox chan bool
 }
 
+// NewLinearEdgeBehaviour does X.
 func NewLinearEdgeBehaviour() *LinearEdgeBehaviour {
 	return &LinearEdgeBehaviour{
 		pwInbox:  make(chan *SplineWeights),
@@ -17,8 +18,10 @@ func NewLinearEdgeBehaviour() *LinearEdgeBehaviour {
 	}
 }
 
+// ForwardLabel does X.
 func (l *LinearEdgeBehaviour) ForwardLabel() string { return "linear" }
 
+// Evaluate does X.
 func (l *LinearEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest) (float64, error) {
 	pwReads <- WeightReadRequest{ReplyTo: l.pwInbox}
 	sw := <-l.pwInbox
@@ -28,9 +31,10 @@ func (l *LinearEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadReque
 	return sw.Weights[0] + sw.Weights[1]*x, nil
 }
 
+// Update does X.
 func (l *LinearEdgeBehaviour) Update(
 	x float64, errVal float64,
-	pwReads chan<- WeightReadRequest, pwUpdates chan<- WeightUpdateRequest,
+	_ chan<- WeightReadRequest, _ chan<- WeightUpdateRequest,
 ) (float64, error) {
 	// TODO: implement gradient update for linear weights
 	return x * errVal, nil
@@ -43,6 +47,7 @@ type SinusoidalEdgeBehaviour struct {
 	ackInbox chan bool
 }
 
+// NewSinusoidalEdgeBehaviour does X.
 func NewSinusoidalEdgeBehaviour() *SinusoidalEdgeBehaviour {
 	return &SinusoidalEdgeBehaviour{
 		pwInbox:  make(chan *SplineWeights),
@@ -50,8 +55,10 @@ func NewSinusoidalEdgeBehaviour() *SinusoidalEdgeBehaviour {
 	}
 }
 
+// ForwardLabel does X.
 func (s *SinusoidalEdgeBehaviour) ForwardLabel() string { return "sin" }
 
+// Evaluate does X.
 func (s *SinusoidalEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest) (float64, error) {
 	pwReads <- WeightReadRequest{ReplyTo: s.pwInbox}
 	sw := <-s.pwInbox
@@ -62,9 +69,10 @@ func (s *SinusoidalEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadR
 	return a * math.Sin(b*x+c), nil
 }
 
+// Update calculates the gradient update for sinusoidal parameters.
 func (s *SinusoidalEdgeBehaviour) Update(
 	x float64, errVal float64,
-	pwReads chan<- WeightReadRequest, pwUpdates chan<- WeightUpdateRequest,
+	_ chan<- WeightReadRequest, _ chan<- WeightUpdateRequest,
 ) (float64, error) {
 	// TODO: implement gradient update for sinusoidal parameters
 	return math.Sin(x) * errVal, nil
@@ -76,19 +84,23 @@ func (s *SinusoidalEdgeBehaviour) Update(
 // eliminating its P_W overhead entirely.
 type PassThroughEdgeBehaviour struct{}
 
+// NewPassThroughEdgeBehaviour does X.
 func NewPassThroughEdgeBehaviour() *PassThroughEdgeBehaviour {
 	return &PassThroughEdgeBehaviour{}
 }
 
+// ForwardLabel does X.
 func (p *PassThroughEdgeBehaviour) ForwardLabel() string { return "passthrough" }
 
-func (p *PassThroughEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest) (float64, error) {
+// Evaluate does X.
+func (p *PassThroughEdgeBehaviour) Evaluate(x float64, _ chan<- WeightReadRequest) (float64, error) {
 	return x, nil // no P_W read needed
 }
 
+// Update returns the gradient as is since identity has no parameters.
 func (p *PassThroughEdgeBehaviour) Update(
-	x float64, errVal float64,
-	pwReads chan<- WeightReadRequest, pwUpdates chan<- WeightUpdateRequest,
+	_ float64, errVal float64,
+	_ chan<- WeightReadRequest, _ chan<- WeightUpdateRequest,
 ) (float64, error) {
 	return errVal, nil // gradient passes through unchanged
 }

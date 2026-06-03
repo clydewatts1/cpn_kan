@@ -1,6 +1,6 @@
 package main
 
-// P_W_SplineWeightPlace is the Actor that owns the learnable weights for one
+// PWSplineWeightPlace is the Actor that owns the learnable weights for one
 // KAN edge (one input feature's spline). It is the ONLY goroutine that can
 // read or write the weight slice — this is how the Actor Model prevents races.
 //
@@ -14,7 +14,7 @@ package main
 // The Place never blocks its callers: reads are always served immediately
 // (returning a snapshot), updates replace the internal slice atomically, and
 // extensions fit new weights to the old curve via point interpolation.
-func P_W_SplineWeightPlace(
+func PWSplineWeightPlace(
 	featureID int,
 	initial SplineWeights,
 	initialLut *LutWeights,

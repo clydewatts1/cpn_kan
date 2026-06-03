@@ -5,10 +5,10 @@ import (
 	"sync"
 )
 
-// T3_SplitterTransition pulls typed tokens from S2, splits each sample vector
+// T3SplitterTransition pulls typed tokens from S2, splits each sample vector
 // into feature-specific tokens, fans them out through S3 broadcast places,
 // and also forwards the original sample to the S10 broadcast place.
-func T3_SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*BroadcastPlace[ForwardPayload], s10Fanout *BroadcastPlace[ForwardPayload], totalExpected int, wg *sync.WaitGroup) {
+func T3SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*BroadcastPlace[ForwardPayload], s10Fanout *BroadcastPlace[ForwardPayload], totalExpected int, wg *sync.WaitGroup) {
 	defer wg.Done()
 	ctx := context.Background()
 

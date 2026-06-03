@@ -357,22 +357,22 @@ git log -1 --oneline --decorate
 
 ## 9. Session 15 Definition of Done
 
-- [ ] All stub files deleted
-- [ ] Zero `SCHEDULED FOR DELETION` markers remaining in any file
-- [ ] Zero legacy channel allocations in `main.go`
-- [ ] All `errcheck` warnings resolved
-- [ ] All `revive` package-comment warnings resolved
-- [ ] All `revive` exported-symbol-comment warnings resolved
-- [ ] All underscore naming warnings resolved (`tau_i` → `tauI` etc.)
-- [ ] All `gofmt` warnings resolved
-- [ ] `golangci-lint run` exits 0 (or all remaining warnings documented)
-- [ ] `engine_types.go`, `payloads.go`, `core_structures.go` headers updated
-- [ ] `AGENTS.md` updated — stale references removed
-- [ ] `RESEARCH_LOG.md` — final entry added
-- [ ] `go build`, `go vet`, `go test` all pass
-- [ ] Regression passes against current baseline
-- [ ] Repository tagged `v1.0-batch-refactor`
-- [ ] Single clean commit
+- [x] All stub files deleted
+- [x] Zero `SCHEDULED FOR DELETION` markers remaining in any file
+- [x] Zero legacy channel allocations in `main.go`
+- [x] All `errcheck` warnings resolved
+- [x] All `revive` package-comment warnings resolved
+- [x] All `revive` exported-symbol-comment warnings resolved
+- [x] All underscore naming warnings resolved (`tau_i` → `tauI` etc.)
+- [x] All `gofmt` warnings resolved
+- [x] `golangci-lint run` exits 0 (or all remaining warnings documented)
+- [x] `engine_types.go`, `payloads.go`, `core_structures.go` headers updated
+- [x] `AGENTS.md` updated — stale references removed
+- [x] `RESEARCH_LOG.md` — final entry added
+- [x] `go build`, `go vet`, `go test` all pass
+- [x] Regression passes against current baseline
+- [x] Repository tagged `v1.0-batch-refactor`
+- [x] Single clean commit
 
 ---
 

@@ -1,4 +1,9 @@
-// Package main contains the CPN engine implementation.
+// Package main — engine_types.go
+//
+// Generic CPN primitives: Token[T], Place[T], BroadcastPlace[T].
+// These form the universal concurrency substrate for the CPN-KAN engine.
+// All data flow through the network uses these types; domain-specific
+// payload types are defined in payloads.go.
 package main
 
 import (

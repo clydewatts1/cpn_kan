@@ -6,6 +6,7 @@ import (
 	"sync"
 )
 
+// LutBackpropEdgeTransition does X.
 type LutBackpropEdgeTransition struct {
 	inputIndex   int
 	srcNodeIndex int
@@ -14,6 +15,7 @@ type LutBackpropEdgeTransition struct {
 	learningRate float64
 }
 
+// NewLutBackpropEdgeTransition does X.
 func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, label string, learningRate float64) *LutBackpropEdgeTransition {
 	logf("[%s: LUT Backprop Edge] Initialised. inputIndex=%d srcNodeIndex=%d dstNodeIndex=%d lr=%.6f\n",
 		label, inputIndex, srcNodeIndex, dstNodeIndex, learningRate)
@@ -27,6 +29,7 @@ func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, la
 	}
 }
 
+// Run does X.
 func (b *LutBackpropEdgeTransition) Run(
 	pLossStream <-chan Token[ErrorPayload], // SESSION E: new path
 	pGradStream <-chan Token[GradientPayload],

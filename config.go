@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// BlueprintConfig does X.
 type BlueprintConfig struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
@@ -31,6 +32,7 @@ type BlueprintConfig struct {
 	InitSeed int64 `yaml:"init_seed"`
 }
 
+// NetworkConfig does X.
 type NetworkConfig struct {
 	Layers []int `yaml:"layers"`
 	// Shape is an alias for Layers, allowing developers to define the network structure
@@ -38,6 +40,7 @@ type NetworkConfig struct {
 	Shape []int `yaml:"shape"`
 }
 
+// SplineConfig does X.
 type SplineConfig struct {
 	GridSize        int     `yaml:"grid_size"`
 	Order           int     `yaml:"order"`
@@ -51,6 +54,7 @@ type SplineConfig struct {
 	GridCooldownLegacy int `yaml:"grid_cooldown"`
 }
 
+// TrainingConfig does X.
 type TrainingConfig struct {
 	LearningRate   float64 `yaml:"learning_rate"`
 	MaxCycles      int     `yaml:"max_cycles"`
@@ -75,6 +79,7 @@ type TrainingConfig struct {
 	BatchSize int `yaml:"batch_size"`
 }
 
+// DataConfig does X.
 type DataConfig struct {
 	Train          string `yaml:"train"`
 	Test           string `yaml:"test"`
@@ -82,6 +87,7 @@ type DataConfig struct {
 	TargetColIndex int    `yaml:"target_col_index"`
 }
 
+// OutputConfig does X.
 type OutputConfig struct {
 	ResultsDir  string `yaml:"results_dir"`
 	SaveWeights bool   `yaml:"save_weights"`
@@ -94,6 +100,7 @@ type OutputConfig struct {
 	Prefix    string `yaml:"prefix"`
 }
 
+// SupervisorConfig does X.
 type SupervisorConfig struct {
 	Enabled    bool    `yaml:"enabled"`
 	LRMin      float64 `yaml:"lr_min"`
@@ -131,6 +138,7 @@ type ResolvedEdgeConfig struct {
 	EdgeID       string
 }
 
+// Config does X.
 type Config struct {
 	Blueprint  BlueprintConfig               `yaml:"blueprint"`
 	Network    NetworkConfig                 `yaml:"network"`
@@ -187,6 +195,7 @@ func ResolveEdge(cfg *Config, edgeID string) ResolvedEdgeConfig {
 	return resolved
 }
 
+// LoadConfig does X.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

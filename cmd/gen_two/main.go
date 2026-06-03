@@ -1,3 +1,4 @@
+// Package main provides a tool to generate two-sample datasets.
 package main
 
 import (
@@ -106,7 +107,7 @@ func writeSampleRange(filename string, samples []sample) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
 	for i, s := range samples {

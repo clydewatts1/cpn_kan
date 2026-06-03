@@ -1,3 +1,4 @@
+// Package main provides a tool to generate single-sample datasets.
 package main
 
 import (
@@ -42,7 +43,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "failed to create %s: %v\n", singleOutputCSV, err)
 		os.Exit(1)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
 

@@ -8,6 +8,7 @@ type LutEdgeBehaviour struct {
 	ackInbox chan bool
 }
 
+// NewLutEdgeBehaviour does X.
 func NewLutEdgeBehaviour() *LutEdgeBehaviour {
 	return &LutEdgeBehaviour{
 		pwInbox:  make(chan *LutWeights),
@@ -15,8 +16,10 @@ func NewLutEdgeBehaviour() *LutEdgeBehaviour {
 	}
 }
 
+// ForwardLabel does X.
 func (l *LutEdgeBehaviour) ForwardLabel() string { return "lut" }
 
+// Evaluate does X.
 func (l *LutEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest) (float64, error) {
 	pwReads <- WeightReadRequest{ReplyToLut: l.pwInbox}
 	lw := <-l.pwInbox
@@ -26,11 +29,12 @@ func (l *LutEdgeBehaviour) Evaluate(x float64, pwReads chan<- WeightReadRequest)
 	return float64(lw.LUT[idx]) / multiplier, nil
 }
 
+// Update does X.
 func (l *LutEdgeBehaviour) Update(
 	x float64,
 	errVal float64,
 	pwReads chan<- WeightReadRequest,
-	pwUpdates chan<- WeightUpdateRequest,
+	_ chan<- WeightUpdateRequest,
 ) (float64, error) {
 	pwReads <- WeightReadRequest{ReplyToLut: l.pwInbox}
 	lw := <-l.pwInbox
