@@ -99,11 +99,6 @@ type WeightReadRequest struct {
 
 // WeightUpdateRequest is the "write" message T6 sends to P_W after computing
 // the gradient. P_W replaces its internal weights and acknowledges.
-//
-// Educational Comment for Beginner Go Programmers:
-// Struct fields represent properties of a data packet. Here, we add NewLutWeights
-// as an []int32 slice to carry the newly computed quantized integer LUT weights
-// from our LUT backprop actor back to the place.
 type WeightUpdateRequest struct {
 	NewWeights    []float64
 	NewLutWeights []int32
@@ -111,6 +106,25 @@ type WeightUpdateRequest struct {
 	IsLut bool
 	// ReplyTo receives 'true' once P_W has committed the update.
 	ReplyTo chan bool
+}
+
+// GradientDeltaRequest represents the raw gradient for an entire IO chunk.
+// Resides in the P_GradDelta place. Emitted by BackpropEdgeTransition.
+// RawGrads contains the SUM (not average) of dL/dw across all samples in the IO chunk.
+// T_BatchUpdateTransition divides by the true total sample count when averaging.
+type GradientDeltaRequest struct {
+	TraceID    uint64
+	RawGrads   []float64 // Sum of dL/dw across the IO chunk
+	SampleSize int       // Number of samples (B) in this IO chunk
+	IsLut      bool
+}
+
+// AveragedGradRequest represents a batched, averaged gradient ready for
+// Adam optimisation. Emitted by T_BatchUpdateTransition to P_W_SplineWeightPlace.
+type AveragedGradRequest struct {
+	AvgGrads []float64
+	IsLut    bool
+	ReplyTo  chan bool // Acknowledgement channel
 }
 
 // GradientToken carries the upstream gradient ∂L/∂h from layer 2 backprop

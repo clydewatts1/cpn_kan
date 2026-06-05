@@ -1,5 +1,7 @@
 package main
 
+import "math"
+
 // PWSplineWeightPlace is the Actor that owns the learnable weights for one
 // KAN edge (one input feature's spline). It is the ONLY goroutine that can
 // read or write the weight slice — this is how the Actor Model prevents races.
@@ -19,7 +21,8 @@ func PWSplineWeightPlace(
 	initial SplineWeights,
 	initialLut *LutWeights,
 	reads <-chan WeightReadRequest,
-	updates <-chan WeightUpdateRequest,
+	updates <-chan AveragedGradRequest,
+	learningRate float64,
 	extends <-chan GridExtendRequest,
 	reduces <-chan GridReduceRequest,
 ) {
@@ -35,10 +38,15 @@ func PWSplineWeightPlace(
 	// The current LUT weights for the parallel execution path.
 	currentLut := initialLut
 
-	// Educational Comment for Beginner Go Programmers:
-	// Use logf instead of fmt.Printf to make booting prints conditional.
 	logf("[P_W%d: Weight Place] Booted. %d basis weights loaded (order %d).\n",
 		featureID, len(current.Weights), current.Order)
+
+	// Adam Optimizer State
+	numBasis := len(current.Weights)
+	m := make([]float64, numBasis) // 1st moment
+	v := make([]float64, numBasis) // 2nd moment
+	t := 0.0                       // Time step
+	beta1, beta2, epsilon := 0.9, 0.999, 1e-8
 
 	for {
 		// Exit cleanly when all three input channels are closed.
@@ -83,22 +91,31 @@ func PWSplineWeightPlace(
 				req.ReplyTo <- &snapshot
 			}
 
-		// EVENT B: T6 has computed a gradient and wants to write new weights.
-		// We replace the internal slice and acknowledge so T6 can move on.
+		// EVENT B: T_BatchUpdateTransition has fired and sent an averaged gradient.
+		// Apply the appropriate optimiser rule.
 		case req, ok := <-updates:
 			if !ok {
 				updates = nil
 				continue
 			}
 			if req.IsLut {
-				currentLut.LUT = append([]int32{}, req.NewLutWeights...)
+				for i, g := range req.AvgGrads {
+					delta := int32(math.Round(learningRate * g))
+					currentLut.LUT[i] += delta
+				}
 			} else {
-				current.Weights = append([]float64{}, req.NewWeights...)
-			}
-			// Educational Comment for Beginner Go Programmers:
-			// Gate this verbose weights update log under logf.
-			logf("[P_W%d: Weight Place] Weights updated.\n", featureID)
+				t++
+				for i, g := range req.AvgGrads {
+					m[i] = beta1*m[i] + (1-beta1)*g
+					v[i] = beta2*v[i] + (1-beta2)*(g*g)
 
+					mHat := m[i] / (1 - math.Pow(beta1, t))
+					vHat := v[i] / (1 - math.Pow(beta2, t))
+
+					current.Weights[i] += learningRate * (mHat / (math.Sqrt(vHat) + epsilon))
+				}
+			}
+			logf("[P_W%d: Weight Place] Weights updated (LUT=%v, t=%v).\n", featureID, req.IsLut, t)
 			req.ReplyTo <- true
 
 		// EVENT C: Grid extension has been triggered.
@@ -137,10 +154,15 @@ func PWSplineWeightPlace(
 			}
 
 			current = newSW
+
+			// Reset Adam state for the new grid (warm restart).
+			newNumBasis = len(current.Weights)
+			m = make([]float64, newNumBasis)
+			v = make([]float64, newNumBasis)
+			t = 0.0
+
 			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
 
-			// Educational Comment for Beginner Go Programmers:
-			// Gated under logf to prevent noise during grid updates.
 			logf("[P_W%d] Grid extended: %d → %d basis weights\n",
 				featureID, oldNumBasis, newNumBasis)
 
@@ -195,9 +217,15 @@ func PWSplineWeightPlace(
 
 			oldSize := len(current.Weights)
 			current = newSW
+
+			// Reset Adam state for the new grid (warm restart).
+			newNumBasis = len(current.Weights)
+			m = make([]float64, newNumBasis)
+			v = make([]float64, newNumBasis)
+			t = 0.0
+
 			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
-			// Educational Comment for Beginner Go Programmers:
-			// Gated under logf to prevent noise during grid updates.
+
 			logf("[P_W%d] Grid reduced: %d → %d basis weights\n",
 				featureID, oldSize, len(current.Weights))
 

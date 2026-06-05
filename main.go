@@ -223,7 +223,9 @@ func main() {
 			fmt.Printf("could not create CPU profile: %v\n", err)
 			os.Exit(1)
 		}
-		pprof.StartCPUProfile(f)
+		if err := pprof.StartCPUProfile(f); err != nil {
+			fmt.Printf("could not start CPU profile: %v\n", err)
+		}
 		defer pprof.StopCPUProfile()
 	}
 
@@ -234,7 +236,9 @@ func main() {
 				fmt.Printf("could not create memory profile: %v\n", err)
 				return
 			}
-			defer f.Close()
+			defer func() {
+				_ = f.Close()
+			}()
 			runtime.GC() // get up-to-date statistics
 			if err := pprof.WriteHeapProfile(f); err != nil {
 				fmt.Printf("could not write memory profile: %v\n", err)
@@ -486,7 +490,7 @@ func main() {
 	// Go maps are hash-table structures providing average O(1) read and write time complexities,
 	// allowing clean, loop-based wiring inside our runtime cycles.
 	pwReads := make(map[string]chan WeightReadRequest)
-	pwUpdates := make(map[string]chan WeightUpdateRequest)
+	pwUpdates := make(map[string]chan AveragedGradRequest)
 	pwExtends := make(map[string]chan GridExtendRequest)
 	pwReduces := make(map[string]chan GridReduceRequest)
 
@@ -502,7 +506,7 @@ func main() {
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 
 				reads := make(chan WeightReadRequest, 20)
-				updates := make(chan WeightUpdateRequest, 20)
+				updates := make(chan AveragedGradRequest, 20)
 				extends := make(chan GridExtendRequest, 1)
 				reduces := make(chan GridReduceRequest, 1)
 
@@ -514,7 +518,7 @@ func main() {
 				extendChans = append(extendChans, extends)
 				reduceChans = append(reduceChans, reduces)
 
-				go PWSplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, extends, reduces)
+				go PWSplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, cfg.Training.LearningRate, extends, reduces)
 				edgeIdx++
 			}
 		}
@@ -899,9 +903,8 @@ func main() {
 	for _, ch := range pwReads {
 		close(ch)
 	}
-	for _, ch := range pwUpdates {
-		close(ch)
-	}
+	// pwUpdates channels are now closed by TBatchUpdateTransition when
+	// the upstream pGradDelta closes. Do not double-close.
 	for _, ch := range pwExtends {
 		close(ch)
 	}
@@ -921,7 +924,7 @@ func runTrainingCycle(
 	dataFilename string,
 	totalRows int,
 	pwReads map[string]chan WeightReadRequest,
-	pwUpdates map[string]chan WeightUpdateRequest,
+	pwUpdates map[string]chan AveragedGradRequest,
 	mode string,
 	peakGoroutines *int,
 	peakHeapAlloc *uint64,
@@ -1204,15 +1207,27 @@ func runTrainingCycle(
 					gradPlc = pGradIn[l-1][i]
 				}
 
+				trueEdgeIdx := 0
+				for prevL := 0; prevL < l; prevL++ {
+					trueEdgeIdx += layers[prevL] * layers[prevL+1]
+				}
+				trueEdgeIdx += i*outDim + j
+
+				// Create P_GradDelta place (channel) for this edge.
+				pGradDeltaCh := make(chan GradientDeltaRequest, 20)
+
+				// Boot T_BatchUpdateTransition for this edge.
+				go TBatchUpdateTransition(ctx, trueEdgeIdx, batchSize, pGradDeltaCh, pwUpdates[edgeID])
+
 				wg.Add(1)
 				if mode == "lut" {
 					tBack := NewLutBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate)
 					go tBack.Run(
-						pLossStream, // NEW — first argument
+						pLossStream,
 						pGradStream,
 						basisStream,
 						pwReads[edgeID],
-						pwUpdates[edgeID],
+						pGradDeltaCh,
 						gradPlc,
 						totalRows,
 						&wg,
@@ -1220,11 +1235,11 @@ func runTrainingCycle(
 				} else {
 					tBack := NewBackpropEdgeTransition(inputIndex, i, j, "T7_"+edgeID, edgeConf.LearningRate, edgeConf.GridSize, edgeConf.Order)
 					go tBack.Run(
-						pLossStream, // NEW — first argument
+						pLossStream,
 						pGradStream,
 						basisStream,
 						pwReads[edgeID],
-						pwUpdates[edgeID],
+						pGradDeltaCh,
 						gradPlc,
 						totalRows,
 						&wg,
@@ -1262,7 +1277,7 @@ func runTrainingCycle(
 	time.Sleep(50 * time.Millisecond)
 
 	if cycle == 2 {
-		pprof.Lookup("goroutine").WriteTo(os.Stdout, 1)
+		_ = pprof.Lookup("goroutine").WriteTo(os.Stdout, 1)
 	}
 	return t1Res.dur, fwdDur, bwdDur, nil
 }

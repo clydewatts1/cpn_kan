@@ -31,19 +31,19 @@ func NewLutBackpropEdgeTransition(inputIndex, srcNodeIndex, dstNodeIndex int, la
 
 // Run does X.
 func (b *LutBackpropEdgeTransition) Run(
-	pLossStream <-chan Token[ErrorPayload], // SESSION E: new path
+	pLossStream <-chan Token[ErrorPayload],
 	pGradStream <-chan Token[GradientPayload],
 	basisStream <-chan Token[ForwardPayload],
 	pwReads chan<- WeightReadRequest,
-	pwUpdates chan<- WeightUpdateRequest,
+	pGradDelta chan<- GradientDeltaRequest,
 	gradPlace *Place[GradientPayload],
 	totalExpected int,
 	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
+	defer close(pGradDelta)
 
 	pwInbox := make(chan *LutWeights)
-	ackInbox := make(chan bool)
 
 	expectedID := uint64(1)
 	for {
@@ -81,38 +81,39 @@ func (b *LutBackpropEdgeTransition) Run(
 		lw := <-pwInbox
 
 		multiplier := float64(int(1 << lw.ScaleShift))
-		radius := int(lw.NumBins) / 6
-
+		numBins := int(lw.NumBins)
+		rawGradsAccum := make([]float64, numBins)
 		weightedBasisSums := make([]float64, B)
 
 		for sample := 0; sample < B; sample++ {
 			x := basisTok.Payload.X[sample][b.inputIndex]
-			err := errVals[sample]
+			errVal := errVals[sample]
 
 			xInt := int32(x * multiplier)
 			idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
+			radius := numBins / 6
 
 			for offset := -radius; offset <= radius; offset++ {
 				targetIdx := int(idx) + offset
-				if targetIdx >= 0 && targetIdx < int(lw.NumBins) {
+				if targetIdx >= 0 && targetIdx < numBins {
 					dist := float64(offset) / float64(radius)
 					weight := math.Exp(-2.5 * dist * dist)
-
-					update := b.learningRate * err * weight
-					updateInt := int32(math.Round(update * multiplier))
-					decayInt := lw.LUT[targetIdx] / 10000
-
-					lw.LUT[targetIdx] += (updateInt - decayInt)
+					// Raw gradient. DO NOT multiply by learningRate.
+					rawGradsAccum[targetIdx] += errVal * weight * multiplier
 				}
 			}
 
-			// Chain rule upstream gradient for this sample
 			phiVal := float64(lw.LUT[idx]) / multiplier
-			weightedBasisSums[sample] = err * phiVal
+			weightedBasisSums[sample] = errVal * phiVal
 		}
 
-		pwUpdates <- WeightUpdateRequest{NewLutWeights: lw.LUT, IsLut: true, ReplyTo: ackInbox}
-		<-ackInbox
+		// Send ONE aggregated raw delta for the entire IO batch.
+		pGradDelta <- GradientDeltaRequest{
+			TraceID:    expectedID,
+			RawGrads:   rawGradsAccum,
+			SampleSize: B,
+			IsLut:      true,
+		}
 
 		// Emit upstream gradient if this is a layer-2 edge.
 		if gradPlace != nil {

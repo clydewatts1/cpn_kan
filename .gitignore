@@ -44,3 +44,5 @@ AGENTS.md
 .agent/logs/
 j*.txt
 run*.log
+# ignore any *.csv files in the data directory
+*.csv

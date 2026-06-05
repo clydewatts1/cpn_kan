@@ -71,19 +71,19 @@ func (b *BackpropEdgeTransition) UpdateGridSize(newSize int) {
 // the control flow simple and removes the duplicated retry code that the
 // refactor is targeting.
 func (b *BackpropEdgeTransition) Run(
-	pLossStream <-chan Token[ErrorPayload], // SESSION E: new path
+	pLossStream <-chan Token[ErrorPayload],
 	pGradStream <-chan Token[GradientPayload],
 	basisStream <-chan Token[ForwardPayload],
 	pwReads chan<- WeightReadRequest,
-	pwUpdates chan<- WeightUpdateRequest,
+	pGradDelta chan<- GradientDeltaRequest,
 	gradPlace *Place[GradientPayload],
 	totalExpected int,
 	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
+	defer close(pGradDelta)
 
 	pwInbox := make(chan *SplineWeights)
-	ackInbox := make(chan bool)
 
 	expectedID := uint64(1)
 	for {
@@ -122,28 +122,29 @@ func (b *BackpropEdgeTransition) Run(
 		sw := <-pwInbox
 
 		numBasis := b.gridSize + b.order
-		gradAccum := make([]float64, numBasis)  // accumulated gradient across B samples
-		weightedBasisSums := make([]float64, B) // per-sample, for upstream gradient
+		rawGradsAccum := make([]float64, numBasis)
+		weightedBasisSums := make([]float64, B)
 
 		for sample := 0; sample < B; sample++ {
 			x := basisTok.Payload.X[sample][b.inputIndex]
-			err := errVals[sample]
-			sum := 0.0
+			errVal := errVals[sample]
+			weightedBasisSum := 0.0
 			for i := 0; i < numBasis; i++ {
 				bv := basisFunction(i, b.order, x, sw.Grid)
-				sum += sw.Weights[i] * bv
-				gradAccum[i] += 2 * b.learningRate * err * bv
+				weightedBasisSum += sw.Weights[i] * bv
+				// Raw gradient dL/dw. DO NOT multiply by learningRate.
+				rawGradsAccum[i] += 2 * errVal * bv
 			}
-			weightedBasisSums[sample] = err * sum
+			weightedBasisSums[sample] = errVal * weightedBasisSum
 		}
 
-		// One weight write for the entire batch.
-		newWeights := make([]float64, numBasis)
-		for i := 0; i < numBasis; i++ {
-			newWeights[i] = sw.Weights[i] + gradAccum[i]
+		// Send ONE aggregated raw delta for the entire IO batch.
+		pGradDelta <- GradientDeltaRequest{
+			TraceID:    expectedID,
+			RawGrads:   rawGradsAccum,
+			SampleSize: B,
+			IsLut:      false,
 		}
-		pwUpdates <- WeightUpdateRequest{NewWeights: newWeights, ReplyTo: ackInbox}
-		<-ackInbox
 
 		// Emit upstream gradient if this is a layer-2 edge.
 		if gradPlace != nil {
