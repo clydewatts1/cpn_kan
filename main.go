@@ -12,9 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func resultPath(dir, prefix, filename string) string {
@@ -210,7 +213,34 @@ func main() {
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
 	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
 	configFlag := flag.String("config", "network_config.yaml", "path to YAML config file")
+	cpuProfileFlag := flag.String("cpuprofile", "", "write CPU profile to file")
+	memProfileFlag := flag.String("memprofile", "", "write memory profile to file")
 	flag.Parse()
+
+	if *cpuProfileFlag != "" {
+		f, err := os.Create(*cpuProfileFlag)
+		if err != nil {
+			fmt.Printf("could not create CPU profile: %v\n", err)
+			os.Exit(1)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
+
+	if *memProfileFlag != "" {
+		defer func() {
+			f, err := os.Create(*memProfileFlag)
+			if err != nil {
+				fmt.Printf("could not create memory profile: %v\n", err)
+				return
+			}
+			defer f.Close()
+			runtime.GC() // get up-to-date statistics
+			if err := pprof.WriteHeapProfile(f); err != nil {
+				fmt.Printf("could not write memory profile: %v\n", err)
+			}
+		}()
+	}
 
 	cfg, err := LoadConfig(*configFlag)
 	if err != nil {
@@ -411,6 +441,13 @@ func main() {
 
 	logicalCPUs := runtime.NumCPU()
 	cycleDurationHistory := make([]time.Duration, cfg.Training.MaxCycles+1)
+	cycleGoroutineHistory := make([]int, cfg.Training.MaxCycles+1)
+	cycleHeapAllocHistory := make([]uint64, cfg.Training.MaxCycles+1)
+	cycleMemChurnHistory := make([]uint64, cfg.Training.MaxCycles+1)
+	cycleHeapEndHistory := make([]uint64, cfg.Training.MaxCycles+1)
+	cycleT1DurHistory := make([]float64, cfg.Training.MaxCycles+1)
+	cycleFwdDurHistory := make([]float64, cfg.Training.MaxCycles+1)
+	cycleBwdDurHistory := make([]float64, cfg.Training.MaxCycles+1)
 
 	baselineStart := time.Now()
 	trainMSEHistory := make([]float64, cfg.Training.MaxCycles+1)
@@ -501,10 +538,14 @@ func main() {
 	trainingStart := time.Now()
 	for cycle := 1; cycle <= cfg.Training.MaxCycles; cycle++ {
 		cycleStart := time.Now()
+		var cycleMemStart runtime.MemStats
+		runtime.ReadMemStats(&cycleMemStart)
+		var cyclePeakGoroutines int
+		var cyclePeakHeapAlloc uint64
 
 		gridEventHistory[cycle] = "none"
 		canGridAdapt := (cycle - lastGridEventCycle) >= cfg.Splines.GridCooldown
-		err := runTrainingCycle(
+		t1Dur, fwdDur, bwdDur, err := runTrainingCycle(
 			cycle,
 			cfg.Training.MaxCycles,
 			cfg.Training.BatchSize,
@@ -517,8 +558,8 @@ func main() {
 			pwReads,
 			pwUpdates,
 			cfg.Blueprint.Mode,
-			&peakGoroutines,
-			&peakHeapAlloc,
+			&cyclePeakGoroutines,
+			&cyclePeakHeapAlloc,
 		)
 		if err != nil {
 			fmt.Printf("Engine Failed at cycle %d: %v\n", cycle, err)
@@ -572,9 +613,27 @@ func main() {
 			}
 		}
 
-		updatePeakResources(&peakGoroutines, &peakHeapAlloc)
+		updatePeakResources(&cyclePeakGoroutines, &cyclePeakHeapAlloc)
+		if cyclePeakGoroutines > peakGoroutines {
+			peakGoroutines = cyclePeakGoroutines
+		}
+		if cyclePeakHeapAlloc > peakHeapAlloc {
+			peakHeapAlloc = cyclePeakHeapAlloc
+		}
+
+		var cycleMemEnd runtime.MemStats
+		runtime.ReadMemStats(&cycleMemEnd)
+
+		cycleGoroutineHistory[cycle] = cyclePeakGoroutines
+		cycleHeapAllocHistory[cycle] = cyclePeakHeapAlloc
+		cycleMemChurnHistory[cycle] = cycleMemEnd.TotalAlloc - cycleMemStart.TotalAlloc
+		cycleHeapEndHistory[cycle] = cycleMemEnd.Alloc
+
 		cycleDuration := time.Since(cycleStart)
 		cycleDurationHistory[cycle] = cycleDuration
+		cycleT1DurHistory[cycle] = float64(t1Dur.Nanoseconds()) / 1e6
+		cycleFwdDurHistory[cycle] = float64(fwdDur.Nanoseconds()) / 1e6
+		cycleBwdDurHistory[cycle] = float64(bwdDur.Nanoseconds()) / 1e6
 
 		actualCycles = cycle
 
@@ -819,6 +878,13 @@ func main() {
 		gridSizeHistory,
 		gridEventHistory,
 		cycleDurationHistory,
+		cycleGoroutineHistory,
+		cycleHeapAllocHistory,
+		cycleMemChurnHistory,
+		cycleHeapEndHistory,
+		cycleT1DurHistory,
+		cycleFwdDurHistory,
+		cycleBwdDurHistory,
 		overallDuration.String(),
 		peakGoroutines,
 		formatBytes(peakHeapAlloc),
@@ -859,7 +925,8 @@ func runTrainingCycle(
 	mode string,
 	peakGoroutines *int,
 	peakHeapAlloc *uint64,
-) error {
+) (time.Duration, time.Duration, time.Duration, error) {
+	cycleStart := time.Now()
 	fmt.Printf("\n--- Running Cycle %d/%d ---\n", cycle, numCycles)
 
 	// Build a map of edge configurations for convenient O(1) key-based lookup
@@ -871,13 +938,17 @@ func runTrainingCycle(
 	// p1Place is the generic buffered channel between T1 (CSV reader) and T2 (stamper).
 	p1Place := NewP1RawDataPlace(10)
 
+	type t1Result struct {
+		err error
+		dur time.Duration
+	}
 	t1Chan := make(chan Token[ForwardPayload], 10)
-	t1ErrCh := make(chan error, 1) // buffered: T1 sends once, we read once
+	t1ErrCh := make(chan t1Result, 1) // buffered: T1 sends once, we read once
 	go func() {
 		err := T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, batchFlushInterval, t1Chan)
 		// Close the channel so the bridge loop terminates.
 		close(t1Chan)
-		t1ErrCh <- err // send nil on success, or the error on failure
+		t1ErrCh <- t1Result{err: err, dur: time.Since(cycleStart)} // send nil on success, or the error on failure
 	}()
 
 	// Bridge t1Chan to p1Place.Queue
@@ -1062,11 +1133,19 @@ func runTrainingCycle(
 		}
 	}
 
+	fwdDone := make(chan time.Duration, 1)
+	fwdSignal := make(chan struct{})
+	go func() {
+		<-fwdSignal
+		fwdDone <- time.Since(cycleStart)
+	}()
+
 	wg.Add(1)
 	go T5SumTransition(
 		p4Requests,
 		pLoss, // SESSION E: new BroadcastPlace path
 		totalRows,
+		fwdSignal,
 		&wg,
 	)
 
@@ -1156,10 +1235,13 @@ func runTrainingCycle(
 	}
 	updatePeakResources(peakGoroutines, peakHeapAlloc)
 	wg.Wait()
+	bwdDur := time.Since(cycleStart)
 
-	if t1Err := <-t1ErrCh; t1Err != nil {
-		return fmt.Errorf("T1 CSV ingestion failed: %w", t1Err)
+	t1Res := <-t1ErrCh
+	if t1Res.err != nil {
+		return 0, 0, 0, fmt.Errorf("T1 CSV ingestion failed: %w", t1Res.err)
 	}
+	fwdDur := <-fwdDone
 
 	// Close all typed fan-out inputs.
 	for _, bp := range s3Fanouts {
@@ -1167,12 +1249,22 @@ func runTrainingCycle(
 	}
 	s10Fanout.Close()
 
+	for _, layerPlaces := range phVault {
+		for _, bp := range layerPlaces {
+			bp.Close()
+		}
+	}
+	pLoss.Close()
+
 	close(p4Requests)
 	close(p4Ingress.Queue)
 
 	time.Sleep(50 * time.Millisecond)
 
-	return nil
+	if cycle == 2 {
+		pprof.Lookup("goroutine").WriteTo(os.Stdout, 1)
+	}
+	return t1Res.dur, fwdDur, bwdDur, nil
 }
 
 type edgeLutWeightsExport struct {
@@ -1441,6 +1533,13 @@ func writeResultsOutputs(
 	gridSizeHistory []int,
 	gridEventHistory []string,
 	cycleDurationHistory []time.Duration,
+	cycleGoroutineHistory []int,
+	cycleHeapAllocHistory []uint64,
+	cycleMemChurnHistory []uint64,
+	cycleHeapEndHistory []uint64,
+	cycleT1DurHistory []float64,
+	cycleFwdDurHistory []float64,
+	cycleBwdDurHistory []float64,
 	overallDuration string,
 	peakGoroutines int,
 	peakHeapAlloc string,
@@ -1474,7 +1573,7 @@ func writeResultsOutputs(
 
 	if cfg.Output.SaveHistory {
 		mseCSVPath := resultPath(resultsDir, prefix, "mse_history.csv")
-		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, cycleDurationHistory, actualCycles, hasTest); err != nil {
+		if err := writeMSEHistoryCSV(mseCSVPath, trainMSEHistory, testMSEHistory, gridSizeHistory, gridEventHistory, cycleDurationHistory, cycleGoroutineHistory, cycleHeapAllocHistory, cycleMemChurnHistory, cycleHeapEndHistory, cycleT1DurHistory, cycleFwdDurHistory, cycleBwdDurHistory, actualCycles, hasTest); err != nil {
 			fmt.Printf("[Warning] could not write %s: %v\n", mseCSVPath, err)
 		}
 	}
@@ -1551,10 +1650,37 @@ func writeResultsOutputs(
 	if err := writeTrainingConfigJSON(trainingConfigPath, config); err != nil {
 		fmt.Printf("[Warning] could not write %s: %v\n", trainingConfigPath, err)
 	}
+
+	summaryPath := resultPath(resultsDir, prefix, "summary.yaml")
+	summary := TrainingSummaryExport{
+		BlueprintName:  cfg.Blueprint.Name,
+		Dataset:        dataset,
+		TestDataset:    testDataset,
+		TotalRows:      totalRows,
+		FinalGridSize:  finalGridSize,
+		Order:          cfg.Splines.Order,
+		MaxCycles:      cfg.Training.MaxCycles,
+		ActualCycles:   actualCycles,
+		Converged:      converged,
+		FinalTrainMSE:  trainMSEHistory[actualCycles],
+		FinalTestMSE:   0,
+		TotalDuration:  overallDuration,
+		PeakGoroutines: peakGoroutines,
+		PeakHeapAlloc:  peakHeapAlloc,
+		TotalAlloc:     totalAlloc,
+		SystemMemory:   systemMemory,
+		LogicalCPUs:    logicalCPUs,
+	}
+	if hasTest && len(testMSEHistory) > actualCycles {
+		summary.FinalTestMSE = testMSEHistory[actualCycles]
+	}
+	if err := writeSummaryYAML(summaryPath, summary); err != nil {
+		fmt.Printf("[Warning] could not write %s: %v\n", summaryPath, err)
+	}
 }
 
 // writeMSEHistoryCSV saves the training progress over all training cycles.
-func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, cycleDurationHistory []time.Duration, actualCycles int, hasTest bool) error {
+func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, gridSizeHistory []int, gridEventHistory []string, cycleDurationHistory []time.Duration, cycleGoroutineHistory []int, cycleHeapAllocHistory, cycleMemChurnHistory, cycleHeapEndHistory []uint64, cycleT1DurHistory, cycleFwdDurHistory, cycleBwdDurHistory []float64, actualCycles int, hasTest bool) error {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -1562,7 +1688,7 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 	defer func() { _ = file.Close() }()
 
 	writer := csv.NewWriter(file)
-	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event", "duration"}); err != nil {
+	if err := writer.Write([]string{"cycle", "train_mse", "test_mse", "grid_size", "grid_event", "duration", "t1_duration_ms", "fwd_duration_ms", "bwd_duration_ms", "peak_goroutines", "peak_heap_alloc_bytes", "memory_churn_bytes", "heap_alloc_end_bytes"}); err != nil {
 		return err
 	}
 
@@ -1578,6 +1704,13 @@ func writeMSEHistoryCSV(path string, trainMSEHistory, testMSEHistory []float64, 
 			strconv.Itoa(gridSizeHistory[cycle]),
 			gridEventHistory[cycle],
 			cycleDurationHistory[cycle].String(),
+			fmt.Sprintf("%.4f", cycleT1DurHistory[cycle]),
+			fmt.Sprintf("%.4f", cycleFwdDurHistory[cycle]),
+			fmt.Sprintf("%.4f", cycleBwdDurHistory[cycle]),
+			strconv.Itoa(cycleGoroutineHistory[cycle]),
+			strconv.FormatUint(cycleHeapAllocHistory[cycle], 10),
+			strconv.FormatUint(cycleMemChurnHistory[cycle], 10),
+			strconv.FormatUint(cycleHeapEndHistory[cycle], 10),
 		}
 		if err := writer.Write(row); err != nil {
 			return err
@@ -1599,6 +1732,35 @@ func formatBytes(b uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+// TrainingSummaryExport defines the schema for the YAML summary report of the training session.
+type TrainingSummaryExport struct {
+	BlueprintName  string  `yaml:"blueprint_name"`
+	Dataset        string  `yaml:"dataset"`
+	TestDataset    string  `yaml:"test_dataset"`
+	TotalRows      int     `yaml:"total_rows"`
+	FinalGridSize  int     `yaml:"final_grid_size"`
+	Order          int     `yaml:"order"`
+	MaxCycles      int     `yaml:"max_cycles"`
+	ActualCycles   int     `yaml:"actual_cycles"`
+	Converged      bool    `yaml:"converged"`
+	FinalTrainMSE  float64 `yaml:"final_train_mse"`
+	FinalTestMSE   float64 `yaml:"final_test_mse"`
+	TotalDuration  string  `yaml:"total_duration"`
+	PeakGoroutines int     `yaml:"peak_goroutines"`
+	PeakHeapAlloc  string  `yaml:"peak_heap_alloc"`
+	TotalAlloc     string  `yaml:"total_alloc"`
+	SystemMemory   string  `yaml:"system_memory"`
+	LogicalCPUs    int     `yaml:"logical_cpus"`
+}
+
+func writeSummaryYAML(path string, summary TrainingSummaryExport) error {
+	data, err := yaml.Marshal(summary)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0644)
 }
 
 func updatePeakResources(peakGoroutines *int, peakHeapAlloc *uint64) {

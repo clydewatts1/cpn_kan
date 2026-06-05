@@ -16,9 +16,13 @@ func T5SumTransition(
 	p4Requests chan<- AggregatedTokenRequest,
 	pLoss *BroadcastPlace[ErrorPayload], // SESSION E: new path
 	totalExpected int,
+	fwdDone chan<- struct{},
 	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
+	if fwdDone != nil {
+		defer close(fwdDone)
+	}
 
 	myInbox := make(chan *AggregatedToken)
 	expectedID := uint64(1)

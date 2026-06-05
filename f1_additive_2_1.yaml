@@ -21,8 +21,8 @@ splines:
 
 training:
   learning_rate: 0.0001
-  max_cycles: 600
-  min_cycles: 5
+  max_cycles: 6000
+  min_cycles: 6000
   convergence_eps: 0.01
   batch_size: 20
   verbose: false
