@@ -20,6 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	DataChannelBufferSize    = 20 // Increased from 20
+	ControlChannelBufferSize = 1  // Keep this at 1
+)
+
 func resultPath(dir, prefix, filename string) string {
 	if prefix == "" {
 		return filepath.Join(dir, filename)
@@ -505,10 +510,10 @@ func main() {
 			for j := 0; j < outDim; j++ {
 				edgeID := fmt.Sprintf("L%d_%d%d", l+1, i, j)
 
-				reads := make(chan WeightReadRequest, 20)
-				updates := make(chan AveragedGradRequest, 20)
-				extends := make(chan GridExtendRequest, 1)
-				reduces := make(chan GridReduceRequest, 1)
+				reads := make(chan WeightReadRequest, DataChannelBufferSize)
+				updates := make(chan AveragedGradRequest, DataChannelBufferSize)
+				extends := make(chan GridExtendRequest, ControlChannelBufferSize)
+				reduces := make(chan GridReduceRequest, ControlChannelBufferSize)
 
 				pwReads[edgeID] = reads
 				pwUpdates[edgeID] = updates

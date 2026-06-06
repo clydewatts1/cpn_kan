@@ -58,7 +58,7 @@ def run_blueprint(yaml_file, project_root, binary_path, log_path):
 def main():
     # Setup argparse for configuration
     parser = argparse.ArgumentParser(description="Run KAN-CPN blueprints in parallel.")
-    parser.add_argument("-w", "--workers", type=int, default=4, help="Number of parallel workers (default: 4)")
+    parser.add_argument("-w", "--workers", type=int, default=1, help="Number of parallel workers (default: 4)")
     parser.add_argument("-p", "--pattern", type=str, default="f3_*.yaml", help="Glob pattern for blueprints (default: f1_*_01.yaml)")
     args = parser.parse_args()
 
