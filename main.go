@@ -20,9 +20,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Constants for configuring the channel capacities across the CPN engine.
 const (
-	DataChannelBufferSize    = 20 // Increased from 20
-	ControlChannelBufferSize = 1  // Keep this at 1
+	// DataChannelBufferSize is the capacity for channels carrying high-volume token data.
+	DataChannelBufferSize = 20 // Increased from 20
+
+	// ControlChannelBufferSize is the capacity for channels carrying low-volume control signals.
+	ControlChannelBufferSize = 1 // Keep this at 1
 )
 
 func resultPath(dir, prefix, filename string) string {

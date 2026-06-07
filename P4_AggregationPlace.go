@@ -52,14 +52,19 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 	ready := make(map[uint64]AggregatedToken)
 	pendingRequests := make(map[uint64][]AggregatedTokenRequest)
 
-	// Educational Comment for Beginner Go Programmers:
-	// We use the `logln` helper instead of `fmt.Println` to gate place startup logs.
 	logln("[P4: Aggregation Place] Booted up. Waiting for activated features...")
+
+	// ingressQueue is a nil-channel guard: when ingressPlace is set to nil after
+	// ingress closes, we set this to nil too. A nil channel is never selected in
+	// a select statement, which prevents a nil pointer dereference on
+	// ingressPlace.Queue when requests is still open.
+	var ingressQueue <-chan Token[ForwardPayload]
+	if ingressPlace != nil {
+		ingressQueue = ingressPlace.Queue
+	}
 
 	for {
 		if ingressPlace == nil && requests == nil {
-			// Educational Comment for Beginner Go Programmers:
-			// Replacing `fmt.Println` with `logln` to gate shutdown details.
 			logln("[P4: Aggregation Place] Requests and ingress closed. Shutting down.")
 			return
 		}
@@ -67,7 +72,7 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 		select {
 
 		// EVENT A: A T4 worker pushes an activated feature token in.
-		case token, ok := <-ingressPlace.Queue:
+		case token, ok := <-ingressQueue:
 			if !ok {
 				for _, reqs := range pendingRequests {
 					for _, req := range reqs {
@@ -75,10 +80,8 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 					}
 				}
 				pendingRequests = make(map[uint64][]AggregatedTokenRequest)
-				ingressPlace = nil // No more activated features coming in.
-
-				// Educational Comment for Beginner Go Programmers:
-				// Conditional log helper.
+				ingressPlace = nil
+				ingressQueue = nil // Disable this select case; nil channel is never selected.
 				logln("[P4: Aggregation Place] Ingress closed.")
 				continue
 			}
@@ -109,8 +112,6 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 			// Store this feature's activated values
 			pair.values[featureIdx] = activatedVals
 
-			// Educational Comment for Beginner Go Programmers:
-			// Replacing `fmt.Printf` with `logf` to conditionalize token-level receipt logs.
 			logf("[P4: Aggregation Place] TraceID %d — received feature [%d]. Have %d/%d features.\n",
 				traceID, featureIdx, len(pair.values), numFeatures)
 
@@ -131,8 +132,6 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 				}
 				delete(pending, traceID)
 
-				// Educational Comment for Beginner Go Programmers:
-				// Replacing token completeness print with conditional `logf`.
 				logf("[P4: Aggregation Place] TraceID %d is COMPLETE. ready for T5.\n", traceID)
 
 				if waiting, exists := pendingRequests[traceID]; exists {
@@ -155,9 +154,6 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 		case req, ok := <-requests:
 			if !ok {
 				requests = nil
-
-				// Educational Comment for Beginner Go Programmers:
-				// Conditional log helper.
 				logln("[P4: Aggregation Place] Requests closed.")
 				continue
 			}
@@ -177,8 +173,6 @@ func P4AggregationPlace(ingressPlace *Place[ForwardPayload], requests <-chan Agg
 				req.ReplyTo <- &tokenCopy
 				delete(ready, req.TraceID)
 
-				// Educational Comment for Beginner Go Programmers:
-				// Replacing extraction logs with conditional `logf`.
 				logf("[P4: Aggregation Place] Extracted and removed TraceID %d.\n", req.TraceID)
 			}
 		}
