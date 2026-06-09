@@ -1,0 +1,54 @@
+blueprint:
+  name: throughput_benchmark
+  description: "Synthetic data throughput benchmark using T1_LoadFormulaeTransition. No CSV required."
+  version: "1.0"
+  mode: "bspline"
+
+  init_strategy: "identity"
+  init_seed: 42
+
+network:
+  layers: [2, 4, 1]
+
+splines:
+  grid_size: 5
+  order: 3
+  max_grid_size: 20
+  min_grid_size: 5
+  lr_scale_on_extend: 0.5
+  reduce_threshold: 0.40
+  grid_cooldown_cycles: 10
+
+training:
+  learning_rate: 0.001
+  max_cycles: 20
+  min_cycles: 5
+  convergence_eps: 0.01
+  batch_size: 1024
+  batch_flush_ms: 5
+  verbose: false
+
+data:
+  source_transition: "T1_LoadFormulaeTransition"
+  normalise: true
+  total_rows: 1000000
+  seed: 42
+  X_size: 2
+  Y_size: 1
+  formulae:
+    - formula: "trig_sin"
+      parameters: [1.0, 3.14159, 0.0]
+
+output:
+  results_dir: results
+  save_weights: true
+  save_history: true
+  save_test: false
+  save_train: false
+  prefix: default
+
+supervisor:
+  enabled: false
+  lr_min: 0.00001
+  lr_max: 0.01
+  window_size: 5

@@ -97,7 +97,15 @@ func (b *BackpropEdgeTransition) Run(
 			if len(tok.TraceIDs) == 0 || len(tok.Payload.Errors) == 0 {
 				continue
 			}
-			errVals = tok.Payload.Errors // [B]
+			errVals = make([]float64, len(tok.Payload.Errors))
+			for sample := range tok.Payload.Errors {
+				errVec := tok.Payload.Errors[sample]
+				sumErr := 0.0
+				for _, e := range errVec {
+					sumErr += e
+				}
+				errVals[sample] = sumErr
+			}
 		} else {
 			tok, ok := <-pGradStream
 			if !ok {

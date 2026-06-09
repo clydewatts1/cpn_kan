@@ -13,21 +13,21 @@ package main
 // Layout is consistent across the path:
 //
 //	X[i] is the input/activation vector for sample i in the batch.
-//	Y[i] is the target for sample i.
+//	Y[i] is the target vector for sample i.
 //	FeatureIndices marks which feature this token represents after T3
 //	splits a full-vector token into per-feature tokens.
 //	nil = full vector (pre-T3).
 //	[]int{k} = single feature k (post-T3).
 type ForwardPayload struct {
 	X              [][]float64
-	Y              []float64
+	Y              [][]float64
 	FeatureIndices []int
 }
 
 // ErrorPayload flows from the loss place to the backprop edges.
-// One scalar error per sample in the batch.
+// One error vector per sample in the batch.
 type ErrorPayload struct {
-	Errors []float64
+	Errors [][]float64
 }
 
 // GradientPayload flows from layer-2 backprop edges back to layer-1.
@@ -38,9 +38,9 @@ type GradientPayload struct {
 	Grads       []float64
 }
 
-// AggregatedPayload is what P4 emits after fan-in. The output prediction
-// is one scalar per sample.
+// AggregatedPayload is what P4 emits after fan-in.
+// Predictions and targets are vectors per sample.
 type AggregatedPayload struct {
-	Predictions []float64
-	Y           []float64
+	Predictions [][]float64
+	Y           [][]float64
 }

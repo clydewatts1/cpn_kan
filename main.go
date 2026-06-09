@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -224,7 +224,47 @@ func main() {
 	configFlag := flag.String("config", "network_config.yaml", "path to YAML config file")
 	cpuProfileFlag := flag.String("cpuprofile", "", "write CPU profile to file")
 	memProfileFlag := flag.String("memprofile", "", "write memory profile to file")
+	// Add these two:
+	goroProfileFlag := flag.String("goroutineprofile", "", "write goroutine profile to file")
+	blockProfileFlag := flag.String("blockprofile", "", "write block profile to file")
+
 	flag.Parse()
+
+	// 1. Block Profiling must be enabled BEFORE your application logic runs
+	if *blockProfileFlag != "" {
+		// Set rate to 1 to capture every block event (or 100000 for a sample rate)
+		runtime.SetBlockProfileRate(1)
+
+		// Set up a defer block to write the file right before the program exits
+		defer func() {
+			f, err := os.Create(*blockProfileFlag)
+			if err != nil {
+				fmt.Printf("could not create block profile: %v\n", err)
+				os.Exit(1)
+			}
+			defer f.Close()
+
+			if p := pprof.Lookup("block"); p != nil {
+				_ = p.WriteTo(f, 0)
+			}
+		}()
+	}
+
+	// 2. Goroutine Profiling snapshot on exit
+	if *goroProfileFlag != "" {
+		defer func() {
+			f, err := os.Create(*goroProfileFlag)
+			if err != nil {
+				fmt.Printf("could not create goroutine profile: %v\n", err)
+				os.Exit(1)
+			}
+			defer f.Close()
+
+			if p := pprof.Lookup("goroutine"); p != nil {
+				_ = p.WriteTo(f, 0)
+			}
+		}()
+	}
 
 	if *cpuProfileFlag != "" {
 		f, err := os.Create(*cpuProfileFlag)
@@ -359,7 +399,7 @@ func main() {
 	if initSeed == 0 {
 		initSeed = time.Now().UnixNano()
 	}
-	initRng := rand.New(rand.NewSource(initSeed))
+	initRng := rand.New(rand.NewPCG(uint64(initSeed), 0))
 
 	initialW := make(map[string]*SplineWeights)
 	initialLut := make(map[string]*LutWeights)
@@ -957,7 +997,7 @@ func runTrainingCycle(
 	t1Chan := make(chan Token[ForwardPayload], 10)
 	t1ErrCh := make(chan t1Result, 1) // buffered: T1 sends once, we read once
 	go func() {
-		err := T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, batchFlushInterval, t1Chan)
+		err := T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, layers[len(layers)-1], batchFlushInterval, t1Chan)
 		// Close the channel so the bridge loop terminates.
 		close(t1Chan)
 		t1ErrCh <- t1Result{err: err, dur: time.Since(cycleStart)} // send nil on success, or the error on failure

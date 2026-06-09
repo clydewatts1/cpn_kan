@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -18,6 +19,7 @@ func T1LoadCSVTransition(
 	filename string,
 	batchSize int,
 	targetColIndex int,
+	ySize int,
 	flushInterval time.Duration,
 	out chan<- Token[ForwardPayload],
 ) error {
@@ -28,7 +30,11 @@ func T1LoadCSVTransition(
 	var nextBatchID atomic.Uint64
 	var nextTraceID atomic.Uint64
 
-	slog.Debug("T1 opening file", "file", filename, "batchSize", batchSize, "targetColIndex", targetColIndex, "flushInterval", flushInterval)
+	if ySize <= 0 {
+		ySize = 1
+	}
+
+	slog.Debug("T1 opening file", "file", filename, "batchSize", batchSize, "targetColIndex", targetColIndex, "ySize", ySize, "flushInterval", flushInterval)
 
 	file, err := os.Open(filename)
 	if err != nil {
@@ -36,10 +42,14 @@ func T1LoadCSVTransition(
 	}
 	defer func() { _ = file.Close() }()
 
-	reader := csv.NewReader(file)
+	// Wrap the file in a 64KB buffer
+	bufferedReader := bufio.NewReaderSize(file, 64*1024)
+
+	//reader := csv.NewReader(file)
+	reader := csv.NewReader(bufferedReader)
 
 	xs := make([][]float64, 0, batchSize)
-	ys := make([]float64, 0, batchSize)
+	ys := make([][]float64, 0, batchSize)
 
 	flush := func() error {
 		if len(ys) == 0 {
@@ -68,7 +78,7 @@ func T1LoadCSVTransition(
 		}
 
 		xs = make([][]float64, 0, batchSize)
-		ys = make([]float64, 0, batchSize)
+		ys = make([][]float64, 0, batchSize)
 		return nil
 	}
 	flushTimer := time.NewTimer(flushInterval)
@@ -95,32 +105,32 @@ func T1LoadCSVTransition(
 			continue
 		}
 
-		yCol := targetColIndex
-		if yCol == -1 {
-			yCol = len(record) - 1
+		yStart := targetColIndex
+		if yStart == -1 {
+			yStart = len(record) - ySize
 		}
-		if yCol < 0 || yCol >= len(record) {
-			return fmt.Errorf("T1_LoadCSVTransition: target column index %d out of bounds for row %d of length %d",
-				targetColIndex, rowCount+1, len(record))
+		if yStart < 0 || yStart+ySize > len(record) {
+			return fmt.Errorf("T1_LoadCSVTransition: target column range [%d:%d) out of bounds for row %d of length %d",
+				yStart, yStart+ySize, rowCount+1, len(record))
 		}
 
-		xVec := make([]float64, 0, len(record)-1)
-		var yVal float64
+		xVec := make([]float64, 0, len(record)-ySize)
+		yVec := make([]float64, 0, ySize)
 		for colIdx, cell := range record {
 			f, parseErr := strconv.ParseFloat(cell, 64)
 			if parseErr != nil {
 				return fmt.Errorf("T1_LoadCSVTransition: invalid number %q at row %d col %d: %w",
 					cell, rowCount+1, colIdx+1, parseErr)
 			}
-			if colIdx == yCol {
-				yVal = f
+			if colIdx >= yStart && colIdx < yStart+ySize {
+				yVec = append(yVec, f)
 			} else {
 				xVec = append(xVec, f)
 			}
 		}
 
 		xs = append(xs, xVec)
-		ys = append(ys, yVal)
+		ys = append(ys, yVec)
 		rowCount++
 
 		if len(ys) >= batchSize {

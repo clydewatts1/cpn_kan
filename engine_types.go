@@ -44,22 +44,25 @@ type Place[T any] struct {
 	Name     string
 	Queue    chan Token[T]
 	Capacity int
+	mu       sync.RWMutex
+	closed   bool
 }
 
 // BroadcastPlace fans out each input token to N downstream subscribers.
 // Every subscriber sees every token, in order.
 //
-// Use Place[T] where exactly one worker consumes each token.
-// Use BroadcastPlace[T] where N workers each need a copy.
+// Passive version: Uses a mutex layout for real-time hot-swappable modifications
+// and eliminates runtime.selectgo bottlenecks entirely.
 //
 // IMMUTABILITY: All subscribers receive the same Token[T] value.
 // Tokens are logically immutable once published; subscribers MUST NOT
 // mutate payload slices.
 type BroadcastPlace[T any] struct {
 	Name        string
-	in          chan Token[T]
+	mu          sync.RWMutex
 	subscribers []chan Token[T]
 	capacity    int
+	closed      bool
 }
 
 // NewPlace creates a named FIFO place with the requested channel capacity.
@@ -68,21 +71,23 @@ func NewPlace[T any](name string, capacity int) *Place[T] {
 		Name:     name,
 		Queue:    make(chan Token[T], capacity),
 		Capacity: capacity,
+		closed:   false,
 	}
 }
 
-// NewBroadcastPlace constructs a fan-out place.
+// NewBroadcastPlace constructs a passive fan-out place.
 func NewBroadcastPlace[T any](name string, capacity, numSubscribers int) *BroadcastPlace[T] {
 	if numSubscribers < 1 {
 		panic(fmt.Sprintf("BroadcastPlace %s: numSubscribers must be >= 1", name))
 	}
 	bp := &BroadcastPlace[T]{
 		Name:        name,
-		in:          make(chan Token[T], capacity),
 		capacity:    capacity,
 		subscribers: make([]chan Token[T], numSubscribers),
+		closed:      false,
 	}
 	for i := range bp.subscribers {
+		// Crucial: The capacity buffer decouples the transitions and prevents blocking
 		bp.subscribers[i] = make(chan Token[T], capacity)
 	}
 	return bp
@@ -90,59 +95,89 @@ func NewBroadcastPlace[T any](name string, capacity, numSubscribers int) *Broadc
 
 // Subscriber returns a read-only channel for subscriber i.
 func (bp *BroadcastPlace[T]) Subscriber(i int) <-chan Token[T] {
+	bp.mu.RLock()
+	defer bp.mu.RUnlock()
 	return bp.subscribers[i]
 }
 
 // NumSubscribers returns the configured subscriber count.
 func (bp *BroadcastPlace[T]) NumSubscribers() int {
+	bp.mu.RLock()
+	defer bp.mu.RUnlock()
 	return len(bp.subscribers)
 }
 
-// Put deposits a token that will be sent to every subscriber.
+// Put distributes a token instantly on the caller's goroutine.
+// It applies natural backpressure if a specific subscriber's buffer is full.
 func (bp *BroadcastPlace[T]) Put(ctx context.Context, tok Token[T]) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case bp.in <- tok:
-		return nil
+	bp.mu.RLock()
+	defer bp.mu.RUnlock()
+
+	// Anti-pattern fix: Prevent panics by rejecting tokens if the place is already closed.
+	if bp.closed {
+		return SentinelErrNetworkClosed
 	}
+
+	// Check context cancellation once before broadcasting
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// ⚡ Naked send bypasses runtime.selectgo completely
+	for _, sub := range bp.subscribers {
+		sub <- tok
+	}
+	return nil
 }
 
-// Run is the fan-out goroutine entry point.
+// Run is a dummy stub for the passive Place.
+// It prevents compilation errors if existing topology code still calls `go bp.Run(ctx)`.
+// It simply blocks until the context is cancelled, costing zero CPU.
 func (bp *BroadcastPlace[T]) Run(ctx context.Context) {
-	defer func() {
-		for _, sub := range bp.subscribers {
-			close(sub)
-		}
-	}()
+	<-ctx.Done()
+}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case tok, ok := <-bp.in:
-			if !ok {
-				return
-			}
-			for _, sub := range bp.subscribers {
-				select {
-				case <-ctx.Done():
-					return
-				case sub <- tok:
-				}
-			}
-		}
+// Close safely shuts down all subscriber channels under a write lock.
+func (bp *BroadcastPlace[T]) Close() {
+	bp.mu.Lock()
+	defer bp.mu.Unlock()
+
+	// Anti-pattern fix: Make Close() idempotent to prevent double-close panics.
+	if bp.closed {
+		return
+	}
+	bp.closed = true
+
+	for _, sub := range bp.subscribers {
+		close(sub)
 	}
 }
 
-// Close shuts the input channel. Run will drain pending tokens to all
-// subscribers, then close each subscriber channel and return.
-func (bp *BroadcastPlace[T]) Close() {
-	close(bp.in)
+// SwapSubscriber demonstrates how to hot-swap a topology path at runtime.
+// The write-lock ensures tokens are not pushed while the swap occurs.
+func (bp *BroadcastPlace[T]) SwapSubscriber(i int, newTarget chan Token[T]) {
+	bp.mu.Lock()
+	defer bp.mu.Unlock()
+
+	// Anti-pattern fix: If swapped while shutting down, close the new target to maintain state.
+	if bp.closed {
+		close(newTarget)
+		return
+	}
+
+	close(bp.subscribers[i])
+	bp.subscribers[i] = newTarget
 }
 
 // Put deposits a token. Blocks if the buffer is full — natural backpressure.
 func (p *Place[T]) Put(ctx context.Context, tok Token[T]) error {
+	p.mu.RLock()
+	if p.closed {
+		p.mu.RUnlock()
+		return SentinelErrNetworkClosed
+	}
+	p.mu.RUnlock() // Unlock before blocking channel send to prevent RWMutex deadlocks
+
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -165,7 +200,16 @@ func (p *Place[T]) Take(ctx context.Context) (Token[T], bool, error) {
 
 // Close shuts the inbound queue. Downstream Take will drain remaining
 // tokens then return ok=false.
-func (p *Place[T]) Close() { close(p.Queue) }
+func (p *Place[T]) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return
+	}
+	p.closed = true
+	close(p.Queue)
+}
 
 // EdgeTransition is a stateless worker that maps Token[T] → Token[T]
 // via an injected Logic function. Used for transitions that do not

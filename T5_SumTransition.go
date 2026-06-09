@@ -45,18 +45,26 @@ func T5SumTransition(
 		}
 
 		B := len(token.TraceIDs)
-		errors := make([]float64, B)
+		errors := make([][]float64, B)
 		for sample := 0; sample < B; sample++ {
 			prediction := 0.0
 			for _, phiVec := range token.Phi {
 				prediction += phiVec[sample] // phiVec is [B] activations for one edge
 			}
-			errors[sample] = token.Y[sample] - prediction
+
+			yVec := token.Y[sample]
+			errVec := make([]float64, len(yVec))
+			for outIdx := range yVec {
+				errVec[outIdx] = yVec[outIdx] - prediction
+			}
+			errors[sample] = errVec
 
 			// Educational Comment for Beginner Go Programmers:
 			// `logf` formats this output just like `fmt.Printf` but respects the `verbose` flag.
-			logf("[T5: Sum] TraceID %d | Prediction: %.6f | True Y: %.6f | Error: %.6f\n",
-				token.TraceIDs[sample], prediction, token.Y[sample], errors[sample])
+			if len(yVec) > 0 {
+				logf("[T5: Sum] TraceID %d | Prediction: %.6f | True Y[0]: %.6f | Error[0]: %.6f\n",
+					token.TraceIDs[sample], prediction, yVec[0], errVec[0])
+			}
 		}
 
 		// Write the error token to the loss BroadcastPlace.

@@ -12,7 +12,7 @@ type activatedPair struct {
 	values map[int][]float64
 
 	// y is the true target array [B], carried forward for T5.
-	y []float64
+	y [][]float64
 
 	// traceIDs is kept here for convenience when building the output token
 	traceIDs []uint64
@@ -24,7 +24,7 @@ type AggregatedToken struct {
 	BatchID  uint64
 	TraceIDs []uint64
 	Phi      [][]float64 // [phi(x1)[B], phi(x2)[B], ...]
-	Y        []float64
+	Y        [][]float64
 }
 
 // AggregatedTokenRequest does X.

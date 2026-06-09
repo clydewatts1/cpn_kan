@@ -2,7 +2,7 @@ package main
 
 import (
 	"math"
-	"math/rand"
+	"math/rand/v2"
 )
 
 // LutWeights holds the discretized bins for a single edge using integer quantization.

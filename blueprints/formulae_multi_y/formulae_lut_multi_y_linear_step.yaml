@@ -1,0 +1,55 @@
+blueprint:
+  name: formulae_lut_multi_y_linear_step
+  description: "Multi-output LUT test: Y0 linear, Y1 step"
+  version: "1.0"
+  mode: "lut"
+  init_strategy: "identity"
+  init_seed: 42
+
+network:
+  layers: [2, 4, 2]
+
+splines:
+  grid_size: 5
+  order: 3
+  max_grid_size: 5
+  min_grid_size: 5
+  lr_scale_on_extend: 0.5
+  reduce_threshold: 0.40
+  grid_cooldown_cycles: 5
+
+training:
+  learning_rate: 0.001
+  max_cycles: 100
+  min_cycles: 100
+  convergence_eps: 0.01
+  batch_size: 100
+  batch_flush_ms: 5
+  verbose: false
+
+data:
+  source_transition: "T1_LoadFormulaeTransition"
+  normalise: true
+  total_rows: 10000
+  seed: 42
+  X_size: 2
+  Y_size: 2
+  formulae:
+    - formula: "linear"
+      parameters: [1.0, 0.0]
+    - formula: "step"
+      parameters: [1.0, 1.0, 0.0]
+
+output:
+  results_dir: results
+  save_weights: true
+  save_history: true
+  save_test: false
+  save_train: false
+  prefix: formulae_lut_multi_y_linear_step
+
+supervisor:
+  enabled: false
+  lr_min: 0.00001
+  lr_max: 0.01
+  window_size: 5

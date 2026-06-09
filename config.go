@@ -79,12 +79,36 @@ type TrainingConfig struct {
 	BatchSize int `yaml:"batch_size"`
 }
 
-// DataConfig does X.
+// DataConfig holds the data ingestion configuration for a blueprint.
+// SourceTransition selects which T1 goroutine fires:
+//
+//	"T1_LoadCSVTransition" (default, or when field is absent) — reads from CSV files.
+//	"T1_LoadFormulaeTransition"                              — generates synthetic data.
 type DataConfig struct {
+	SourceTransition string `yaml:"source_transition"`
+
+	// Fields for CSV Transition
 	Train          string `yaml:"train"`
 	Test           string `yaml:"test"`
-	Normalise      bool   `yaml:"normalise"`
 	TargetColIndex int    `yaml:"target_col_index"`
+
+	// Common Fields
+	Normalise bool `yaml:"normalise"`
+
+	// Fields for Formula Transition
+	TotalRows int             `yaml:"total_rows"`
+	Seed      int64           `yaml:"seed"`
+	XSize     int             `yaml:"X_size"`
+	YSize     int             `yaml:"Y_size"`
+	Formulae  []FormulaConfig `yaml:"formulae"`
+}
+
+// FormulaConfig specifies one synthetic target formula for T1_LoadFormulaeTransition.
+// Formula is one of: linear, quadratic, trig_sin, multiply, step, gaussian, random, zero, one.
+// Parameters supplies the coefficients required by that formula.
+type FormulaConfig struct {
+	Formula    string    `yaml:"formula"`
+	Parameters []float64 `yaml:"parameters"`
 }
 
 // OutputConfig does X.
@@ -292,6 +316,13 @@ func validateConfig(cfg *Config) error {
 			return fmt.Errorf("network.layers[%d] must be >= 1, got %d", i, l)
 		}
 	}
+	if cfg.Data.YSize <= 0 {
+		cfg.Data.YSize = 1
+	}
+	outputDim := cfg.Network.Layers[len(cfg.Network.Layers)-1]
+	if cfg.Data.YSize != outputDim {
+		return fmt.Errorf("data.Y_size (%d) must equal output layer size (%d)", cfg.Data.YSize, outputDim)
+	}
 	if cfg.Splines.GridSize < 1 {
 		return fmt.Errorf("splines.grid_size must be >= 1, got %d", cfg.Splines.GridSize)
 	}
@@ -367,8 +398,49 @@ func validateConfig(cfg *Config) error {
 	if cfg.Training.MaxCycles < cfg.Training.MinCycles {
 		return fmt.Errorf("training.max_cycles (%d) must be >= min_cycles (%d)", cfg.Training.MaxCycles, cfg.Training.MinCycles)
 	}
-	if cfg.Data.Train == "" {
-		return fmt.Errorf("data.train must specify a CSV file path")
+	switch cfg.Data.SourceTransition {
+	case "T1_LoadCSVTransition", "":
+		if cfg.Data.Train == "" {
+			return fmt.Errorf("data.train must specify a CSV file path")
+		}
+	case "T1_LoadFormulaeTransition":
+		if cfg.Data.TotalRows <= 0 {
+			return fmt.Errorf("data.total_rows must be > 0 for T1_LoadFormulaeTransition, got %d", cfg.Data.TotalRows)
+		}
+		if cfg.Data.XSize <= 0 {
+			return fmt.Errorf("data.X_size must be > 0 for T1_LoadFormulaeTransition, got %d", cfg.Data.XSize)
+		}
+		if len(cfg.Data.Formulae) == 0 {
+			return fmt.Errorf("data.formulae must have at least one entry for T1_LoadFormulaeTransition")
+		}
+		if len(cfg.Data.Formulae) < cfg.Data.YSize {
+			return fmt.Errorf("data.formulae must have at least %d entries for Y_size=%d, got %d", cfg.Data.YSize, cfg.Data.YSize, len(cfg.Data.Formulae))
+		}
+		// Minimum parameter counts per formula type. Slice iteration is ordered — no map iteration in hot path.
+		validFormulae := map[string]int{
+			"linear":    2,
+			"quadratic": 3,
+			"trig_sin":  3,
+			"multiply":  1,
+			"step":      3,
+			"gaussian":  3,
+			"random":    0,
+			"zero":      0,
+			"one":       0,
+		}
+		for i, f := range cfg.Data.Formulae {
+			minParams, ok := validFormulae[f.Formula]
+			if !ok {
+				return fmt.Errorf("data.formulae[%d]: unknown formula type %q", i, f.Formula)
+			}
+			if len(f.Parameters) < minParams {
+				return fmt.Errorf("data.formulae[%d]: formula %q requires at least %d parameters, got %d",
+					i, f.Formula, minParams, len(f.Parameters))
+			}
+		}
+	default:
+		return fmt.Errorf("data.source_transition %q is not valid; choose one of: T1_LoadCSVTransition, T1_LoadFormulaeTransition",
+			cfg.Data.SourceTransition)
 	}
 	if cfg.Output.ResultsDir == "" {
 		return fmt.Errorf("output.results_dir must not be empty")

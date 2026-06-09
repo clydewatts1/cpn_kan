@@ -2,7 +2,7 @@ package main
 
 import (
 	"math"
-	"math/rand"
+	"math/rand/v2"
 )
 
 // NewSplineWeights builds the knot grid and identity-initialised weights

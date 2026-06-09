@@ -12,7 +12,7 @@ import (
 type fanInAccumulator[T Numeric] struct {
 	partial  []T // [B] partial sums, one per sample in the batch
 	received int
-	y        []float64
+	y        [][]float64
 	traceIDs []uint64
 }
 

@@ -41,6 +41,8 @@ func T3SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*Broadcast
 			traceID := tok.TraceIDs[s]
 			xVec := tok.Payload.X[s]
 			yVal := tok.Payload.Y[s]
+			yCopy := make([]float64, len(yVal))
+			copy(yCopy, yVal)
 
 			// Educational Comment for Beginner Go Programmers:
 			// logf conditionalizes this verbose splitting message.
@@ -52,7 +54,7 @@ func T3SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*Broadcast
 					TraceIDs: []uint64{traceID},
 					Payload: ForwardPayload{
 						X: [][]float64{{xValue}},
-						Y: []float64{yVal},
+						Y: [][]float64{yCopy},
 					},
 				}
 				_ = s3Fanouts[i].Put(ctx, featureTok)
@@ -66,7 +68,7 @@ func T3SplitterTransition(s2Place *Place[ForwardPayload], s3Fanouts []*Broadcast
 				TraceIDs: []uint64{traceID},
 				Payload: ForwardPayload{
 					X: [][]float64{origVec},
-					Y: []float64{yVal},
+					Y: [][]float64{yCopy},
 				},
 			}
 			_ = s10Fanout.Put(ctx, origTok)
