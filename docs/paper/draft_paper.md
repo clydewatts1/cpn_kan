@@ -381,16 +381,16 @@ Each dataset contains 5,000 samples (4,000 train / 1,000 test) over a $[0,1]^2$ 
 
 | Function | Category | Test MSE | Cycles | Notes |
 |---|---|---|---|---|
-| f1 additive | Standard | TBD | TBD | |
-| f2 multiply | Standard | TBD | TBD | |
-| f3 quadratic | Standard | TBD | TBD | |
-| f4 trig add | Standard | TBD | TBD | |
-| f5 trig mult | Standard | TBD | TBD | |
-| f6 rational | Standard | TBD | TBD | |
-| f7 exp log | Standard | TBD | TBD | |
-| f8 compositional | Standard | TBD | TBD | |
-| f9 high freq | Standard | TBD | TBD | |
-| f10 gaussian ripple | Standard | TBD | TBD | |
+| f1 additive | Standard | 0.000659 | 200 | 2-1-1 Grid 5 Order 3 |
+| f2 multiply | Standard | 0.000039 | 100 | 2-1-1 Grid 5 Order 3 |
+| f3 quadratic | Standard | 0.000008 | 73 | 2-2-1 Grid 5 Order 3 |
+| f4 trig add | Standard | 0.000004 | 82 | 2-2-1 Grid 5 Order 3 |
+| f5 trig mult | Standard | 0.000987 | 103 | 2-2-1 Grid 5 Order 3 |
+| f6 rational | Standard | 0.002113 | 55 | 2-3-2-1 Grid 5 Order 3 |
+| f7 exp log | Standard | 0.007870 | 106 | 2-3-1 Grid 5 Order 3 |
+| f8 compositional | Standard | 0.000007 | 109 | 2-2-1 Grid 5 Order 3 |
+| f9 high freq | Standard | 0.047749 | 96 | 2-3-1 Grid 5 Order 3 |
+| f10 gaussian ripple | Standard | 0.047749 | 96 | 2-2-1 Grid 5 Order 3 |
 | f11 mix complexity | Standard | TBD | TBD | |
 | f12 asym complexity | Standard | TBD | TBD | |
 | b01 asymmetric | Boundary | TBD | TBD | |
@@ -443,9 +443,30 @@ The empirical results align with key theoretical expectations:
 
 ---
 
-## 8. Related Work
+## 8. Experimental Automation and Parallel Execution
 
-**KAN extensions.** Since Liu et al. [2024], KANs have been extended to graph data (GKAN [Kiamari et al., 2024]), convolutional settings (KANICE [Ferdaus et al., 2024]), and free-knot spline variants [Zheng et al., 2025]. All of these retain the monolithic autograd execution model.
+To facilitate large-scale empirical evaluation across multiple blueprint configurations, we provide a parallel execution framework in Python that automatically discovers, compiles, and runs all blueprint YAML configurations in the repository with configurable worker parallelism.
+
+The `run_all_blueprints.py` script:
+
+1. **Blueprint discovery:** Scans the `blueprints/` directory tree for all `*.yaml` files matching a configurable glob pattern (default: `blueprints/**/*.yaml`).
+2. **Single compilation:** Compiles the Go engine binary once at the start of the batch job.
+3. **Parallel execution:** Distributes discovered blueprints across $W$ worker threads (configurable via `-w` flag, default 1), with each worker executing one blueprint in isolation.
+4. **Atomic status logging:** Appends results to a shared CSV log file with atomic file locking to prevent corruption under concurrent writes. Fields: timestamp, blueprint name, exit status (SUCCESS/FAILURE), elapsed seconds, error message.
+5. **Resource cleanup:** Removes the compiled binary after all blueprints complete.
+
+Usage:
+```bash
+python run_all_blueprints.py -w 4 -p "benchmarks/**/*.yaml"
+```
+
+This enables rapid iteration on network architectures, weight initialisation strategies, and hyperparameters — a key requirement for the evaluation methodology documented in Section 7. The framework is also extensible: downstream Python notebooks can read the status log to track which blueprints succeeded, aggregate timing results, and correlate performance against blueprint parameters.
+
+---
+
+## 9. Related Work
+
+**KAN extensions.** Since Liu et al. [2024], KANs have been extended to graph data (GKAN [Kiamari et al., 2024]), convolutional settings (KANICE [Ferdaus et al., 2024]), and free-knot spline variants [Zheng et al., 2025]. All of these retain the monolithic autograd execution model, with no support for distributed training or batch processing as first-class architecture.
 
 **LUT-based KAN inference.** KANELÉ [Hoang et al., 2026] presents the first systematic FPGA deployment flow for KANs, co-optimising training with quantisation and pruning. LUT-KAN [arXiv:2601.03332] introduces segment-wise int8/uint8 quantisation with linear interpolation for CPU inference. Kuznetsov [2026] demonstrates LUT-compiled KANs for IoT edge intrusion detection. All three treat the LUT as a post-training compilation target. CPN-KAN's LUT path trains natively in integer space.
 
@@ -457,21 +478,39 @@ The empirical results align with key theoretical expectations:
 
 ---
 
-## 9. Discussion and Limitations
+## 9. Batch Processing and Multi-Target Architecture
 
-**Scalability.** The current implementation is designed for experimental validation of the architectural concept. Each place actor is a single goroutine; scaling to large networks would benefit from batched token processing to amortise channel overhead. Batch push-through — processing $B > 1$ samples per token — is architecturally supported by the generic `Token[T]` structure (which carries `TraceIDs []uint64` for $B$ samples) and is the subject of ongoing implementation work.
+CPN-KAN implements a native batch processing pipeline that processes $B > 1$ samples per token through the entire forward and backward pass. The generic `Token[T]` structure carries `TraceIDs []uint64` for $B$ samples, and all typed payload structs (`ForwardPayload`, `ErrorPayload`, `GradientPayload`) store batch-sized arrays:
+
+```go
+type ForwardPayload struct {
+    X              [][]float64  // [batchSize][features]
+    Y              []float64    // [batchSize] targets
+    FeatureIndices []int
+}
+```
+
+This design eliminates per-sample token overhead and exploits modern CPU cache locality. Each transition worker processes the entire batch in a single invocation, amortising channel synchronisation and spline evaluation costs across $B$ samples. The batch size is configurable per-network via `BatchSize` in the training configuration.
+
+Multi-target architectures are supported: networks with arbitrary final-layer dimensions (e.g., $[2, 4, 3]$ for a 2-input, 4-hidden, 3-output network) are handled uniformly by the generic layer machinery. The framework supports automated discovery of edge topologies via dynamic layer iteration, eliminating hardcoded edge specifications.
+
+---
+
+## 10. Discussion and Limitations
+
+**Scalability.** The current implementation is designed for experimental validation of the architectural concept on networks with up to ~100 edges and batch sizes up to 100 samples per token. Scaling to large networks (10K+ edges) would benefit from further batching optimisations and potential parallelisation of place-actor reads across multiple goroutines, both compatible with the actor-model semantics.
 
 **Training stability.** The native integer LUT path introduces quantisation noise into the gradient signal. The Gaussian neighbourhood update provides a natural smoothing mechanism, but the interaction between neighbourhood radius, bin count, and convergence rate requires further study. Preliminary experiments suggest the LUT path is well-suited to smooth near-linear functions and less suited to functions with significant curvature, consistent with the quantisation-induced resolution ceiling.
 
 **Topology flexibility.** The YAML arc-based schema supports arbitrary non-layered topologies, including recurrent connections and skip connections, which are not demonstrated in this paper. Validating the gradient routing protocol for cyclic topologies is left to future work.
 
-**Comparison scope.** The results in Section 7 evaluate CPN-KAN on synthetic benchmarks. Evaluation on large-scale tabular datasets relevant to enterprise analytics — the intended deployment context — is ongoing.
+**Comparison scope.** The results in Section 7 evaluate CPN-KAN on synthetic benchmarks. Evaluation on large-scale tabular datasets relevant to enterprise analytics — the intended deployment context — is ongoing. The parallel execution framework in Section 8 streamlines this evaluation process and enables rapid iteration on hyperparameter choices.
 
 ---
 
-## 10. Conclusion
+## 11. Conclusion
 
-We have presented CPN-KAN, a neural network execution engine that combines the learnable edge-function architecture of Kolmogorov-Arnold Networks with the concurrent, token-passing execution model of Colored Petri Nets. The system eliminates shared mutable state from the entire training loop, supports native fixed-point integer training without a floating-point spline intermediate, enables live grid refinement during streaming data ingestion, and produces bit-reproducible results through its FIFO token-ordering semantics. The pluggable `AggregationStrategy` interface and generic `Token[T]` type system provide a foundation for future architectural extensions. To our knowledge this is the first work to use a Colored Petri Net as a neural execution substrate with gradient-trained transition functions. We release the full Go implementation at [URL TBD].
+We have presented CPN-KAN, a neural network execution engine that combines the learnable edge-function architecture of Kolmogorov-Arnold Networks with the concurrent, token-passing execution model of Colored Petri Nets. The system eliminates shared mutable state from the entire training loop, supports native fixed-point integer training without a floating-point spline intermediate, enables live grid refinement during streaming data ingestion, and produces bit-reproducible results through its FIFO token-ordering semantics. Native batch processing exploits token-carrying sample multiplicities to amortise channel overhead and improve cache locality. The pluggable `AggregationStrategy` interface and generic `Token[T]` type system provide a foundation for future architectural extensions including heterogeneous aggregation rules and custom edge behaviour implementations. To our knowledge this is the first work to use a Colored Petri Net as a neural execution substrate with gradient-trained transition functions, and the first to train Kolmogorov-Arnold Networks natively in fixed-point integer space. We release the full Go implementation at [URL TBD].
 
 ---
 

@@ -92,10 +92,12 @@ func (b *LutBackpropEdgeTransition) Run(
 		numBins := int(lw.NumBins)
 		rawGradsAccum := make([]float64, numBins)
 		weightedBasisSums := make([]float64, B)
+		totalLoss := 0.0
 
 		for sample := 0; sample < B; sample++ {
 			x := basisTok.Payload.X[sample][b.inputIndex]
 			errVal := errVals[sample]
+			totalLoss += errVal * errVal
 
 			xInt := int32(x * multiplier)
 			idx := GetLutIndex(xInt, lw.MinX, lw.MaxX, lw.NumBins)
@@ -120,6 +122,7 @@ func (b *LutBackpropEdgeTransition) Run(
 			TraceID:    expectedID,
 			RawGrads:   rawGradsAccum,
 			SampleSize: B,
+			SampleLoss: totalLoss,
 			IsLut:      true,
 		}
 

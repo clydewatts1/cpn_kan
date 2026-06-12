@@ -132,10 +132,12 @@ func (b *BackpropEdgeTransition) Run(
 		numBasis := b.gridSize + b.order
 		rawGradsAccum := make([]float64, numBasis)
 		weightedBasisSums := make([]float64, B)
+		totalLoss := 0.0
 
 		for sample := 0; sample < B; sample++ {
 			x := basisTok.Payload.X[sample][b.inputIndex]
 			errVal := errVals[sample]
+			totalLoss += errVal * errVal
 			weightedBasisSum := 0.0
 			for i := 0; i < numBasis; i++ {
 				bv := basisFunction(i, b.order, x, sw.Grid)
@@ -151,6 +153,7 @@ func (b *BackpropEdgeTransition) Run(
 			TraceID:    expectedID,
 			RawGrads:   rawGradsAccum,
 			SampleSize: B,
+			SampleLoss: totalLoss,
 			IsLut:      false,
 		}
 

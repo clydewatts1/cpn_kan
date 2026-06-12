@@ -19,7 +19,7 @@ func TestBroadcastPlaceDeliversToAllSubscribers(t *testing.T) {
 		TraceIDs: []uint64{1, 2, 3},
 		Payload: ForwardPayload{
 			X: [][]float64{{0.1}, {0.2}, {0.3}},
-			Y: []float64{0.4, 0.5, 0.6},
+			Y: [][]float64{{0.4, 0.5, 0.6}},
 		},
 	}
 

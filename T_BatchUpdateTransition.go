@@ -27,10 +27,12 @@ func TBatchUpdateTransition(
 		}
 		numBasis := len(batch[0].RawGrads)
 		avgGrads := make([]float64, numBasis)
+		totalLoss := 0.0
 		totalSamples := 0
 
 		for _, bReq := range batch {
 			totalSamples += bReq.SampleSize
+			totalLoss += bReq.SampleLoss
 			for i, val := range bReq.RawGrads {
 				avgGrads[i] += val
 			}
@@ -41,14 +43,19 @@ func TBatchUpdateTransition(
 			avgGrads[i] /= float64(totalSamples)
 		}
 
+		avgBatchLoss := totalLoss / float64(totalSamples)
+
 		ack := make(chan bool)
 		select {
 		case <-ctx.Done():
 			return
 		case pwUpdates <- AveragedGradRequest{
-			AvgGrads: avgGrads,
-			IsLut:    batch[0].IsLut,
-			ReplyTo:  ack,
+			Payload: GradPayload{
+				AvgGrads:  avgGrads,
+				BatchLoss: avgBatchLoss,
+				IsLut:     batch[0].IsLut,
+			},
+			ReplyTo: ack,
 		}:
 		}
 

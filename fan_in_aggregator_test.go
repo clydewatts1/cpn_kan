@@ -14,7 +14,7 @@ func makeContribution(batchID, traceID uint64, featureIdx int, x float64) Token[
 		TraceIDs: []uint64{traceID},
 		Payload: ForwardPayload{
 			X:              [][]float64{{x}},
-			Y:              []float64{0.5},
+			Y:              [][]float64{{0.5}},
 			FeatureIndices: []int{featureIdx},
 		},
 	}
@@ -133,7 +133,7 @@ func TestFanInAggregator_BatchSizeTwoHandled(t *testing.T) {
 		TraceIDs: []uint64{1, 2},
 		Payload: ForwardPayload{
 			X: [][]float64{{0.3}, {0.7}},
-			Y: []float64{1.0, 1.0},
+			Y: [][]float64{{1.0, 1.0}},
 		},
 	})
 	_ = in.Put(ctx, Token[ForwardPayload]{
@@ -141,7 +141,7 @@ func TestFanInAggregator_BatchSizeTwoHandled(t *testing.T) {
 		TraceIDs: []uint64{1, 2},
 		Payload: ForwardPayload{
 			X: [][]float64{{0.4}, {0.6}},
-			Y: []float64{1.0, 1.0},
+			Y: [][]float64{{1.0, 1.0}},
 		},
 	})
 

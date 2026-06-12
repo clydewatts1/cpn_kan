@@ -116,15 +116,15 @@ type GradientDeltaRequest struct {
 	TraceID    uint64
 	RawGrads   []float64 // Sum of dL/dw across the IO chunk
 	SampleSize int       // Number of samples (B) in this IO chunk
+	SampleLoss float64   // The loss for this specific data point/chunk
 	IsLut      bool
 }
 
 // AveragedGradRequest represents a batched, averaged gradient ready for
 // Adam optimisation. Emitted by T_BatchUpdateTransition to P_W_SplineWeightPlace.
 type AveragedGradRequest struct {
-	AvgGrads []float64
-	IsLut    bool
-	ReplyTo  chan bool // Acknowledgement channel
+	Payload GradPayload
+	ReplyTo chan bool // Acknowledgement channel
 }
 
 // GradientToken carries the upstream gradient ∂L/∂h from layer 2 backprop

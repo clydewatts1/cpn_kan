@@ -221,7 +221,7 @@ func main() {
 	dataFlag := flag.String("data", "data.csv", "dataset CSV filename")
 	shortDFlag := flag.String("d", "", "dataset CSV filename (shorthand)")
 	testFlag := flag.String("test", "", "test dataset CSV filename (optional)")
-	configFlag := flag.String("config", "network_config.yaml", "path to YAML config file")
+	configFlag := flag.String("config", "", "path to YAML config file (required)")
 	cpuProfileFlag := flag.String("cpuprofile", "", "write CPU profile to file")
 	memProfileFlag := flag.String("memprofile", "", "write memory profile to file")
 	// Add these two:
@@ -229,6 +229,12 @@ func main() {
 	blockProfileFlag := flag.String("blockprofile", "", "write block profile to file")
 
 	flag.Parse()
+
+	if *configFlag == "" {
+		fmt.Fprintln(os.Stderr, "Error: --config flag is required")
+		flag.Usage()
+		os.Exit(1)
+	}
 
 	// 1. Block Profiling must be enabled BEFORE your application logic runs
 	if *blockProfileFlag != "" {
@@ -242,7 +248,9 @@ func main() {
 				fmt.Printf("could not create block profile: %v\n", err)
 				os.Exit(1)
 			}
-			defer f.Close()
+			defer func() {
+				_ = f.Close()
+			}()
 
 			if p := pprof.Lookup("block"); p != nil {
 				_ = p.WriteTo(f, 0)
@@ -258,7 +266,9 @@ func main() {
 				fmt.Printf("could not create goroutine profile: %v\n", err)
 				os.Exit(1)
 			}
-			defer f.Close()
+			defer func() {
+				_ = f.Close()
+			}()
 
 			if p := pprof.Lookup("goroutine"); p != nil {
 				_ = p.WriteTo(f, 0)
@@ -293,6 +303,12 @@ func main() {
 				fmt.Printf("could not write memory profile: %v\n", err)
 			}
 		}()
+	}
+
+	if *configFlag == "" {
+		fmt.Println("Error: -config flag is required. Please specify a path to a YAML config file.")
+		flag.Usage()
+		os.Exit(1)
 	}
 
 	cfg, err := LoadConfig(*configFlag)
@@ -347,37 +363,50 @@ func main() {
 	initialGridSize := currentGridSize
 
 	dataFilename := cfg.Data.Train
-	totalRows, err := countCSVRows(dataFilename)
-	if err != nil {
-		fmt.Printf("Engine Failed: %v\n", err)
-		return
-	}
-	if totalRows == 0 {
-		fmt.Printf("Engine Failed: dataset %s contains no rows\n", dataFilename)
-		return
-	}
-
-	rows, err := loadCSVRows(dataFilename)
-	if err != nil {
-		fmt.Printf("Engine Failed: %v\n", err)
-		return
-	}
-
+	totalRows := 0
+	var rows []csvRow
 	var testRows []csvRow
-	if cfg.Data.Test != "" {
-		testTotalRows, err := countCSVRows(cfg.Data.Test)
+
+	if cfg.Data.SourceTransition == "T1_LoadFormulaeTransition" {
+		rows, err = generateFormulaRows(cfg.Data)
 		if err != nil {
 			fmt.Printf("Engine Failed: %v\n", err)
 			return
 		}
-		if testTotalRows == 0 {
-			fmt.Printf("Engine Failed: dataset %s contains no rows\n", cfg.Data.Test)
-			return
-		}
-		testRows, err = loadCSVRows(cfg.Data.Test)
+		totalRows = len(rows)
+		dataFilename = fmt.Sprintf("formulae:%s", cfg.Blueprint.Name)
+	} else {
+		totalRows, err = countCSVRows(dataFilename)
 		if err != nil {
 			fmt.Printf("Engine Failed: %v\n", err)
 			return
+		}
+		if totalRows == 0 {
+			fmt.Printf("Engine Failed: dataset %s contains no rows\n", dataFilename)
+			return
+		}
+
+		rows, err = loadCSVRows(dataFilename)
+		if err != nil {
+			fmt.Printf("Engine Failed: %v\n", err)
+			return
+		}
+
+		if cfg.Data.Test != "" {
+			testTotalRows, err := countCSVRows(cfg.Data.Test)
+			if err != nil {
+				fmt.Printf("Engine Failed: %v\n", err)
+				return
+			}
+			if testTotalRows == 0 {
+				fmt.Printf("Engine Failed: dataset %s contains no rows\n", cfg.Data.Test)
+				return
+			}
+			testRows, err = loadCSVRows(cfg.Data.Test)
+			if err != nil {
+				fmt.Printf("Engine Failed: %v\n", err)
+				return
+			}
 		}
 	}
 
@@ -567,7 +596,18 @@ func main() {
 				extendChans = append(extendChans, extends)
 				reduceChans = append(reduceChans, reduces)
 
-				go PWSplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, cfg.Training.LearningRate, extends, reduces)
+				numBasis := len(initialW[edgeID].Weights)
+				var optimizer Optimizer
+				switch cfg.Training.Optimizer {
+				case "kaczmarz":
+					optimizer = NewBatchKaczmarzOptimizer(cfg.Training.LearningRate)
+				case "adam":
+					fallthrough
+				default:
+					optimizer = NewAdamOptimizer(numBasis, cfg.Training.LearningRate)
+				}
+
+				go PWSplineWeightPlace(edgeIdx, *initialW[edgeID], initialLut[edgeID], reads, updates, extends, reduces, optimizer)
 				edgeIdx++
 			}
 		}
@@ -603,6 +643,8 @@ func main() {
 			cfg.Training.MaxCycles,
 			cfg.Training.BatchSize,
 			time.Duration(cfg.Training.BatchFlushMS)*time.Millisecond,
+			cfg.Data.SourceTransition,
+			cfg.Data,
 			cfg.Data.TargetColIndex,
 			cfg.Network.Layers,
 			edgeStates,
@@ -967,6 +1009,8 @@ func runTrainingCycle(
 	cycle, numCycles int,
 	batchSize int,
 	batchFlushInterval time.Duration,
+	sourceTransition string,
+	dataCfg DataConfig,
 	targetColIndex int,
 	layers []int,
 	edges []ResolvedEdgeConfig,
@@ -997,7 +1041,12 @@ func runTrainingCycle(
 	t1Chan := make(chan Token[ForwardPayload], 10)
 	t1ErrCh := make(chan t1Result, 1) // buffered: T1 sends once, we read once
 	go func() {
-		err := T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, layers[len(layers)-1], batchFlushInterval, t1Chan)
+		var err error
+		if sourceTransition == "T1_LoadFormulaeTransition" {
+			err = T1LoadFormulaeTransition(context.Background(), dataCfg, batchSize, t1Chan)
+		} else {
+			err = T1LoadCSVTransition(context.Background(), dataFilename, batchSize, targetColIndex, layers[len(layers)-1], batchFlushInterval, t1Chan)
+		}
 		// Close the channel so the bridge loop terminates.
 		close(t1Chan)
 		t1ErrCh <- t1Result{err: err, dur: time.Since(cycleStart)} // send nil on success, or the error on failure
@@ -1114,9 +1163,8 @@ func runTrainingCycle(
 	go P4AggregationPlace(p4Ingress, p4Requests, layers[len(layers)-2])
 
 	// SESSION E: Replace P_Loss actor with BroadcastPlace[ErrorPayload].
-	// numLossConsumers = number of layer-2 backprop edges (one per output node × hidden nodes).
-	// For [2,N,1] topology this equals len(layer-2 edges) = layers[len(layers)-2].
-	numLossConsumers := layers[len(layers)-2]
+	// numLossConsumers = number of last-layer backprop edges (hidden nodes × output nodes).
+	numLossConsumers := layers[len(layers)-2] * layers[len(layers)-1]
 	pLoss := NewBroadcastPlace[ErrorPayload](
 		"p_loss",
 		20,
@@ -1243,7 +1291,7 @@ func runTrainingCycle(
 				}
 
 				var pGradStream <-chan Token[GradientPayload]
-				if l == 0 { // layer-1 backprop
+				if l < len(layers)-2 { // hidden layer backprop
 					// SESSION D: route gradient read to new BroadcastPlace subscriber.
 					// 'j' is the downstream hidden node whose gradient we need to read
 					pGradStream = pGrad[l][j].Subscriber(gradSubCounters[l][j])
@@ -2113,6 +2161,31 @@ func loadCSVRows(filename string) ([]csvRow, error) {
 		rows = append(rows, csvRow{X: xVals, Y: y})
 	}
 
+	return rows, nil
+}
+
+// generateFormulaRows builds an in-memory dataset for startup diagnostics and baseline metrics
+// when training uses formula-based synthetic ingestion.
+func generateFormulaRows(cfg DataConfig) ([]csvRow, error) {
+	seed := cfg.Seed
+	if seed == 0 {
+		seed = time.Now().UnixNano()
+	}
+
+	r := rand.New(rand.NewPCG(uint64(seed), 0))
+	x, y, _, err := GenerateSyntheticBatch(cfg, cfg.TotalRows, r, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([]csvRow, len(x))
+	for i := range x {
+		yVal := 0.0
+		if i < len(y) && len(y[i]) > 0 {
+			yVal = y[i][0]
+		}
+		rows[i] = csvRow{X: x[i], Y: yVal}
+	}
 	return rows, nil
 }
 

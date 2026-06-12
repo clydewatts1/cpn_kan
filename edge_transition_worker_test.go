@@ -28,7 +28,7 @@ func TestEdgeTransitionWorker_SplinePassThrough(t *testing.T) {
 		TraceIDs: []uint64{1},
 		Payload: ForwardPayload{
 			X: [][]float64{{0.5}},
-			Y: []float64{1.0},
+			Y: [][]float64{{1.0}},
 		},
 	})
 

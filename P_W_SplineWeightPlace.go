@@ -1,7 +1,5 @@
 package main
 
-import "math"
-
 // PWSplineWeightPlace is the Actor that owns the learnable weights for one
 // KAN edge (one input feature's spline). It is the ONLY goroutine that can
 // read or write the weight slice — this is how the Actor Model prevents races.
@@ -22,9 +20,9 @@ func PWSplineWeightPlace(
 	initialLut *LutWeights,
 	reads <-chan WeightReadRequest,
 	updates <-chan AveragedGradRequest,
-	learningRate float64,
 	extends <-chan GridExtendRequest,
 	reduces <-chan GridReduceRequest,
+	opt Optimizer,
 ) {
 	// The current weights. Only this goroutine touches this variable.
 	current := SplineWeights{
@@ -41,12 +39,7 @@ func PWSplineWeightPlace(
 	logf("[P_W%d: Weight Place] Booted. %d basis weights loaded (order %d).\n",
 		featureID, len(current.Weights), current.Order)
 
-	// Adam Optimizer State
-	numBasis := len(current.Weights)
-	m := make([]float64, numBasis) // 1st moment
-	v := make([]float64, numBasis) // 2nd moment
-	t := 0.0                       // Time step
-	beta1, beta2, epsilon := 0.9, 0.999, 1e-8
+	// Optimizer State handled by Blueprint
 
 	for {
 		// Exit cleanly when all three input channels are closed.
@@ -98,24 +91,10 @@ func PWSplineWeightPlace(
 				updates = nil
 				continue
 			}
-			if req.IsLut {
-				for i, g := range req.AvgGrads {
-					delta := int32(math.Round(learningRate * g))
-					currentLut.LUT[i] += delta
-				}
-			} else {
-				t++
-				for i, g := range req.AvgGrads {
-					m[i] = beta1*m[i] + (1-beta1)*g
-					v[i] = beta2*v[i] + (1-beta2)*(g*g)
 
-					mHat := m[i] / (1 - math.Pow(beta1, t))
-					vHat := v[i] / (1 - math.Pow(beta2, t))
+			opt.Update(current.Weights, currentLut.LUT, req.Payload)
 
-					current.Weights[i] += learningRate * (mHat / (math.Sqrt(vHat) + epsilon))
-				}
-			}
-			logf("[P_W%d: Weight Place] Weights updated (LUT=%v, t=%v).\n", featureID, req.IsLut, t)
+			logf("[P_W%d: Weight Place] Weights updated (LUT=%v).\n", featureID, req.Payload.IsLut)
 			req.ReplyTo <- true
 
 		// EVENT C: Grid extension has been triggered.
@@ -155,11 +134,9 @@ func PWSplineWeightPlace(
 
 			current = newSW
 
-			// Reset Adam state for the new grid (warm restart).
+			// Tell the optimizer to adapt to the new grid size
 			newNumBasis = len(current.Weights)
-			m = make([]float64, newNumBasis)
-			v = make([]float64, newNumBasis)
-			t = 0.0
+			opt.Reset(newNumBasis)
 
 			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
 
@@ -218,11 +195,9 @@ func PWSplineWeightPlace(
 			oldSize := len(current.Weights)
 			current = newSW
 
-			// Reset Adam state for the new grid (warm restart).
+			// Tell the optimizer to adapt to the new grid size
 			newNumBasis = len(current.Weights)
-			m = make([]float64, newNumBasis)
-			v = make([]float64, newNumBasis)
-			t = 0.0
+			opt.Reset(newNumBasis)
 
 			currentLut = NewLutWeights(newNumBasis, current.MinX, current.MaxX, currentLut.ScaleShift)
 

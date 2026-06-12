@@ -57,6 +57,7 @@ type SplineConfig struct {
 // TrainingConfig does X.
 type TrainingConfig struct {
 	LearningRate   float64 `yaml:"learning_rate"`
+	Optimizer      string  `yaml:"optimizer"`
 	MaxCycles      int     `yaml:"max_cycles"`
 	MinCycles      int     `yaml:"min_cycles"`
 	ConvergenceEps float64 `yaml:"convergence_eps"`
@@ -235,6 +236,7 @@ func LoadConfig(path string) (*Config, error) {
 	cfg.Output.SaveTest = true
 	cfg.Output.SaveTrain = true
 	cfg.Data.TargetColIndex = -1 // Default to -1 (last column)
+	cfg.Training.Optimizer = "adam" // Default optimizer
 
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid YAML in %q: %w", path, err)

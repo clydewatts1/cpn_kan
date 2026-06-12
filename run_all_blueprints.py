@@ -17,7 +17,7 @@ log_lock = threading.Lock()
 
 def run_blueprint(yaml_file, project_root, binary_path, log_path):
     filename = os.path.basename(yaml_file)
-    relative_config = os.path.join( "blueprints", filename)
+    relative_config = os.path.relpath(yaml_file, project_root)
     
     start_time = time.time()
     # run command so the job can be manually re-run with the same config if needed, and so we can capture stdout/stderr for logging
@@ -61,8 +61,8 @@ def run_blueprint(yaml_file, project_root, binary_path, log_path):
 def main():
     # Setup argparse for configuration
     parser = argparse.ArgumentParser(description="Run all blueprints in parallel")
-    parser.add_argument("-w", "--workers", type=int, default=1, help="Number of parallel workers (default: 4)")
-    parser.add_argument("-p", "--pattern", type=str, default="**/*.yaml", help="Glob pattern for blueprints (default: f1_*_01.yaml)")
+    parser.add_argument("-w", "--workers", type=int, default=1, help="Number of parallel workers (default: 1)")
+    parser.add_argument("-p", "--pattern", type=str, default="blueprints/**/*.yaml", help="Glob pattern for blueprints (default: blueprints/**/*.yaml)")
     args = parser.parse_args()
 
     # Resolve the directories
@@ -95,9 +95,16 @@ def main():
     print(f"Blueprint Dir:{blueprint_dir}")
     print(f"Status Log:   {log_path}\n")
 
-    # Discover Go blueprints
-    yaml_pattern = os.path.join(blueprint_dir, args.pattern)
-    yaml_files = glob.glob(yaml_pattern,recursive=True)
+    # Discover blueprint configs using project-root relative patterns by default.
+    if os.path.isabs(args.pattern):
+        yaml_pattern = args.pattern
+    else:
+        yaml_pattern = os.path.join(project_root, args.pattern)
+    yaml_pattern = os.path.normpath(yaml_pattern)
+    yaml_files = [
+        f for f in glob.glob(yaml_pattern, recursive=True)
+        if os.path.isfile(f)
+    ]
     
     if not yaml_files:
         print(f"[-] No YAML blueprints matching pattern '{args.pattern}' found in the blueprints directory.")
@@ -105,7 +112,7 @@ def main():
         
     print(f"[+] Found {len(yaml_files)} YAML blueprint(s) to run:")
     for yf in sorted(yaml_files):
-        print(f"  - {os.path.basename(yf)}")
+        print(f"  - {yf}")
     print(f"[+] Running benchmarks with {args.workers} parallel workers...")
     print("-" * 70)
 
